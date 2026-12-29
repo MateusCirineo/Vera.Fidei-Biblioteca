@@ -100,6 +100,31 @@ class VerificationRegressions(TestCase):
         if result.matched_excerpt:
             self.assertIsNotNone(result.reference)
 
+    def test_notes_and_reported_speech_are_not_primary_evidence(self):
+        for heading, source, quote in [
+            ("Notas", "A máxima: Ama e faze o que queres.", "Ama e faze o que queres"),
+            ("Explicação", "59 Expressão semelhante, e anterior, à mais conhecida: "
+             "“Ama e faze o que quiseres” de In Iohannis 7,8. 60 Ou o amor.",
+             "Ama e faze o que quiseres"),
+            ("Discurso", "Como Zenão se lisonjeava de uma doutrina sua sobre o mundo "
+             "e principalmente sobre a alma, dizendo que a alma é mortal e que não há nada.",
+             "a alma é mortal"),
+            ("Capítulo", "531 Cf. Lucas 6: 13. Chamou os seus discípulos e escolheu doze "
+             "dentre eles. 532 Efésios 1.", "escolheu doze dentre eles"),
+        ]:
+            with self.subTest(heading=heading):
+                hits = self.source(AUGUSTINE, source)
+                with self.session() as db:
+                    db.get(Chunk, hits[0].chunk_id).chapter_or_section = heading
+                    db.commit()
+                result = self.verify(AUGUSTINE, quote, hits)
+                self.assertEqual(result.status_code, "AUTORIA_NAO_CONFIRMADA")
+                self.assertFalse(result.reference.is_primary_source)
+                self.assertIsNone(result.author)
+        quote = "O bem é digno de ser amado"
+        hit = self.source(AUGUSTINE, "7 O bem é digno de ser amado. 8 Assim prossegue a exposição.")
+        self.assertEqual(self.verify(AUGUSTINE, quote, hit).status_code, "CONFIRMADA_EXATA")
+
     def test_literal_controls_and_altered_readings_of_the_same_passages(self):
         cases = [
             (AGAINST_HERESIES, 29, IRENAEUS,

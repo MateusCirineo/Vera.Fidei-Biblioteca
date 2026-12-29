@@ -111,6 +111,7 @@ def _collective(name: str | None) -> bool:
 
 _EDITORIAL_HEADING = re.compile(
     r"^(?:\d+\s+|[ivxlcdm]+\s+)?(?:introducao|prefacio|apresentacao|prologo do editor|"
+    r"notas(?:$| (?:de|do|da|dos|das|explicativas|finais)\b)|"
     r"nota (?:do|da) (?:editor|tradutor|editora)|comentario editorial|bibliografia|"
     r"estudo introdutorio|sumario|indice|teses caracteristicas)\b"
 )
@@ -124,7 +125,13 @@ def _provenance(book, chunk, text: str, start: int, toc: tuple[str, ...] = ()) -
         # Some files have no outline. Their running header can include the author's name.
         head = _normalize_for_search(text[:min(start, 140)])
         editorial |= bool(re.match(r"^(?:\w+ ){0,5}(?:introducao|prefacio|apresentacao|nota do editor|teses caracteristicas)\b", head))
-    lead = _normalize_for_search(text[max(0, start - 165):start])
+    lead = _normalize_for_search(text[max(0, start - 240):start], keep_numbers=True)
+    # Numbered notes may be embedded in chapters. A verse number alone is not a note.
+    if re.search(r"\b\d{1,4} (?:cf |cfr |ver |apud |expressao semelhante\b).{0,135}$", lead):
+        editorial = True
+    if re.search(r"\b(?:doutrina|opiniao|tese|escola)\b.{0,160}\b"
+                 r"(?:dizendo|afirmando|defendendo|sustentando) que$", lead):
+        editorial = True
     if re.search(r"\b(?:adagio(?: teologico)?|segundo o autor|como (?:diz|escreve) \w+(?: \w+){0,3})$", lead):
         editorial = True
     # A quoted sentence in an editor's account of another author's position
@@ -880,7 +887,7 @@ class VerificationService:
         elif not hit.primary or not hit.author_match:
             result = ClassificationResult("AUTORIA_NAO_CONFIRMADA", "Autoria não confirmada", "Baixa")
             explanation = (
-                "O texto aparece em material de apoio ou comentário editorial. "
+                "O texto aparece em material de apoio, nota ou relato de uma posição de terceiro. "
                 "Essa ocorrência não comprova quem escreveu a frase."
                 if not hit.primary else
                 "Localizei o trecho, mas a referência disponível não permite confirmar a autoria solicitada."

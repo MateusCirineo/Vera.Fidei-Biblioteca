@@ -27,7 +27,7 @@ _RADIUS = 3
 _BATCH = 24
 _EDITORIAL = re.compile(
     r"(?:introducao|apresentacao|prefacio|prologo do editor|teses caracteristicas de .+|nota (?:do|da) "
-    r"(?:editor[a]?|tradutor[a]?)|bibliografia)(?: geral)?"
+    r"(?:editor[a]?|tradutor[a]?)|notas(?: explicativas| finais)?|bibliografia)(?: geral)?"
 )
 
 
