@@ -223,6 +223,40 @@ class VerificationRegressions(TestCase):
                 self.assertIn(GRACE, result.matched_excerpt)
                 self.assertFalse(result.reference.is_primary_source)
 
+    @patch.object(vf, "_ALWAYS_RUN_SEMANTIC", False)
+    def test_retry_when_text_hits_do_not_support_the_quote(self):
+        unrelated = self.source(AUGUSTINE, "Estamos na cidade e caminhamos juntos.")
+        note = self.source(AUGUSTINE, "59 Expressão semelhante: “Ama e faze o que quiseres”.")
+        query = "Ama e faz o que quiseres"
+        self.service.text_search.search.side_effect = [unrelated, note]
+        result = self.verify(AUGUSTINE, query, unrelated)
+        self.assertEqual(result.status_code, "AUTORIA_NAO_CONFIRMADA")
+        self.assertEqual(self.service.text_search.search.call_args.args[0], "ama e faze o que quiseres")
+        self.service.semantic_search.search.assert_not_called()
+
+    @patch.object(vf, "_ALWAYS_RUN_SEMANTIC", False)
+    def test_retry_keeps_the_original_query_and_does_not_confirm_altered_numbers(self):
+        unrelated = self.source(AUGUSTINE, "Deus escolheu em Cristo os seus membros.")
+        passage = self.source(AUGUSTINE, "O Senhor escolheu doze discípulos.")
+        for n, status in [(12, "PARAFRASE_PLAUSIVEL"), (13, "TEXTO_DIVERGENTE")]:
+            self.service.text_search.search.side_effect = [unrelated, passage]
+            result = self.verify(AUGUSTINE, f"Cristo escolheu {n} apóstolos", unrelated)
+            self.assertEqual(result.status_code, status)
+            self.assertEqual(result.matched_excerpt, "O Senhor escolheu doze discípulos")
+
+    @patch.object(vf, "_ALWAYS_RUN_SEMANTIC", False)
+    def test_semantic_retry_runs_once_after_unusable_lexical_hits(self):
+        quote = "A caridade transforma o coração e ilumina a inteligência"
+        unrelated = self.source(AUGUSTINE, "O amor traz paz.")
+        matched = self.source(AUGUSTINE, quote)
+        self.service.semantic_search.search.return_value = matched
+        result = self.verify(AUGUSTINE, quote, unrelated)
+        self.assertEqual(result.status_code, "CONFIRMADA_EXATA")
+        self.service.semantic_search.search.assert_called_once()
+        self.service.semantic_search.search.reset_mock()
+        self.assertEqual(self.verify(AUGUSTINE, quote, matched).status_code, "CONFIRMADA_EXATA")
+        self.service.semantic_search.search.assert_not_called()
+
     def test_maxim_spelling_variants_keep_the_source_and_its_provenance(self):
         quote = "Ama e faz o que quiseres"
         for printed in ("Ama e faze o que queres", "Ama e faze o que quiseres"):

@@ -64,6 +64,17 @@ def call_quantity(query: str) -> str | None:
     return quantity(match[1]) if match else None
 
 
+def search_variants(query: str) -> list[str]:
+    """Hints only. The service always evaluates the user's original quotation."""
+    variants = numeric_variants(query)
+    if value := call_quantity(query):
+        written = next(iter(quantity_forms(value)), value)
+        variants.insert(0, f"o senhor escolheu {written} discípulos")
+    if inverted := inverted_wording(query):
+        variants.append(inverted)
+    return variants
+
+
 def call_span(query: str, text: str) -> tuple[tuple[int, int], bool] | None:
     requested = call_quantity(query)
     if not requested:

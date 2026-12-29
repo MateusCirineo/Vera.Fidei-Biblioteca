@@ -11,7 +11,7 @@ from services.citation_integrity import (
     normalize_with_offsets as _normalize_for_search_with_offsets,
 )
 from services.citation_pages import locate_passage
-from services.citation_variants import call_span, inversion_span, numeric_span
+from services.citation_variants import call_span, inversion_span, numeric_span, search_variants
 
 from models.database import SessionLocal, Chunk, Book, BookFile, Translation, VerifiedPassage, init_db
 from schemas.citation import VerifyCitationRequest, VerifyCitationResponse, MatchReference
@@ -855,22 +855,52 @@ class VerificationService:
 
     def verify(self, payload: VerifyCitationRequest) -> VerifyCitationResponse:
         language = _detect_language(payload.quote, hint=payload.language)
-        try:
-            text_hits = self.text_search.search(
-                payload.quote, attributed_to=payload.attributed_to, limit=5,
+
+        def lexical(phrase):
+            return {hit.chunk_id: hit.score for hit in self.text_search.search(
+                phrase, attributed_to=payload.attributed_to, limit=5,
                 query_language=language, raise_on_error=True,
-            )
+            )}
+
+        def semantic():
+            return {hit.chunk_id: hit.score for hit in self.semantic_search.search(
+                payload.quote, limit=5, timeout=_SEMANTIC_FALLBACK_TIMEOUT,
+            )}
+
+        try:
+            textual = lexical(payload.quote)
+            ran_semantic = _ALWAYS_RUN_SEMANTIC or not textual
+            related = semantic() if ran_semantic else {}
+            seen = set(textual) | set(related)
+            result = self._evaluate(payload, language, textual, related)
+            if result.status_code != "NAO_ENCONTRADA":
+                return result
+
+            # Even a full page of lexical hits may contain no usable evidence.
+            # Each pass releases the DB connection before the next search.
+            hints = _maxim_variants(payload.quote, payload.attributed_to) or search_variants(payload.quote)
+            original = _normalize_for_search(payload.quote, keep_numbers=True)
+            alternatives = [h for h in dict.fromkeys(hints)
+                            if _normalize_for_search(h, keep_numbers=True) != original]
+            for hint in alternatives[:2]:
+                extra = {i: score for i, score in lexical(hint).items() if i not in seen}
+                if extra:
+                    seen.update(extra)
+                    result = self._evaluate(payload, language, extra, {})
+                    if result.status_code != "NAO_ENCONTRADA":
+                        return result
+            if not ran_semantic:
+                extra = {i: score for i, score in semantic().items() if i not in seen}
+                if extra:
+                    return self._evaluate(payload, language, {}, extra)
+            return result
         except AcervoSearchUnavailable:
             return VerifyCitationResponse(
                 status_code="BUSCA_INDISPONIVEL", label="Busca indisponível", confidence="Nenhuma",
                 explanation="A busca do acervo está indisponível. Tente novamente em alguns instantes.",
             )
-        textual = {hit.chunk_id: hit.score for hit in text_hits}
-        semantic = {}
-        if _ALWAYS_RUN_SEMANTIC or not textual:
-            semantic = {hit.chunk_id: hit.score for hit in self.semantic_search.search(
-                payload.quote, limit=5, timeout=_SEMANTIC_FALLBACK_TIMEOUT,
-            )}
+
+    def _evaluate(self, payload, language, textual, semantic) -> VerifyCitationResponse:
         with SessionLocal() as db:
             candidates = []
             for chunk_id in dict.fromkeys([*textual, *semantic]):
