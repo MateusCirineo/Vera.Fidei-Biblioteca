@@ -12,7 +12,24 @@ def numeric_variants(query: str) -> list[str]:
     if len(numbers) != 1 or sum(len(w) >= 4 and not quantity(w) for w in words) < 2:
         return []
     i = numbers[0]
-    return [" ".join([*words[:i], other, *words[i+1:]]) for other in quantity_forms(words[i])]
+    # Substitute the quantity alone. Keep accents (especially é/e) intact.
+    tokens = list(re.finditer(r"\w+", query))
+    if len(tokens) != len(words):
+        return []
+    token = tokens[i]
+    return [query[:token.start()] + other + query[token.end():] for other in quantity_forms(words[i])]
+
+
+def supported_context(text: str, span: tuple[int, int]) -> bool:
+    """A variant must remain an assertion in a single sentence."""
+    start, end = span
+    if re.search(r"[.?!;:]", text[start:end]) or re.match(r'[\s”"»]*\?', text[end:]):
+        return False
+    lead = normalize(re.split(r"[.!?;]", text[max(0, start-140):start])[-1])
+    return not re.search(
+        r"\b(?:nao|nunca|jamais)(?: e)?(?: verdade| verdadeiro| justo| correto| possivel)?"
+        r"(?: dizer| afirmar| afirmar se| dizer se| admitir)?(?: que)?$", lead,
+    )
 
 
 def numeric_span(query: str, text: str) -> tuple[int, int] | None:
@@ -45,11 +62,10 @@ def inversion_span(query: str, text: str) -> tuple[int, int] | None:
         return None
     left, right = span
     # Avoid dangling clauses, questions and words cut from another sentence.
-    if (re.search(r"[.?!;:]", text[left:right]) or
-            not re.match(r"\s*(?:$|[.!;:,])", text[right:])):
+    if not re.match(r"\s*(?:$|[.!;:,])", text[right:]):
         return None
     lead = text[max(0, left-60):left].rstrip()
-    if lead and not re.search(r"[.!;:,?]$|\b(?:portanto|logo|pois)$", lead, re.I):
+    if lead and not re.search(r"[.!;,?]$|\b(?:portanto|logo|pois)$", lead, re.I):
         return None
     return span
 
@@ -83,10 +99,12 @@ def call_span(query: str, text: str) -> tuple[tuple[int, int], bool] | None:
     different = None
     for match in _CALL.finditer(source):
         value = quantity(match[1])
-        if not value:
+        # The Twelve are a specific group. Other disciples cannot be assumed
+        # to be apostles merely because the count happens to be the same.
+        if value != "12":
             continue
         span = offsets[match.start()], offsets[match.end()-1] + 1
-        if re.search(r"[.?!;:]", text[slice(*span)]) or text[span[1]:].lstrip().startswith("?"):
+        if not supported_context(text, span):
             continue
         if value == requested:
             return span, False

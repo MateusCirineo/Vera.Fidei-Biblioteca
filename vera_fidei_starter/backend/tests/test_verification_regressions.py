@@ -125,6 +125,36 @@ class VerificationRegressions(TestCase):
         hit = self.source(AUGUSTINE, "7 O bem é digno de ser amado. 8 Assim prossegue a exposição.")
         self.assertEqual(self.verify(AUGUSTINE, quote, hit).status_code, "CONFIRMADA_EXATA")
 
+    def test_unmarked_notes_and_reported_variants_do_not_certify_the_author(self):
+        for quote, source in [
+            ("Ama e faz o que quiseres", "NOTAS\n“Ama e faze o que quiseres”."),
+            ("Mortal é a alma", "Zenão dizia: a alma é mortal."),
+            ("Cristo escolheu 12 apóstolos", "Os hereges diziam que o Senhor escolheu doze discípulos."),
+        ]:
+            with self.subTest(source=source):
+                self.assert_unsupported(self.verify(AUGUSTINE, quote, self.source(AUGUSTINE, source)))
+
+    def test_numbered_sentence_starting_with_ver_is_not_a_bibliographic_note(self):
+        quote = "A caridade é a rainha das virtudes"
+        hits = self.source(AUGUSTINE, f"2 Ver a beleza do céu faz bem. {quote}.")
+        result = self.verify(AUGUSTINE, quote, hits)
+        self.assertEqual(result.status_code, "CONFIRMADA_EXATA")
+        self.assertTrue(result.reference.is_primary_source)
+
+    def test_variants_do_not_turn_questions_negations_or_sentence_breaks_into_support(self):
+        for quote, source in [
+            ("O Senhor escolheu 12 discípulos", "O Senhor escolheu doze discípulos?"),
+            ("O Senhor escolheu 12 discípulos", "O Senhor escolheu doze. Discípulos partiram."),
+            ("O salário é 12 moedas", "O salário e doze moedas."),
+            ("Cristo escolheu 12 apóstolos", "Não é verdade que o Senhor escolheu doze discípulos."),
+            ("Cristo escolheu 2 apóstolos", "O Senhor escolheu dois discípulos."),
+            ("Imortal é a alma", "Não é verdadeiro dizer: a alma é imortal."),
+            ("Ama e faz o que quiseres", "Ama e faze o que quiseres?"),
+            ("Ama e faz o que quiseres", "Não é justo afirmar “Ama e faze o que quiseres”."),
+        ]:
+            with self.subTest(quote=quote, source=source):
+                self.assert_unsupported(self.verify(AUGUSTINE, quote, self.source(AUGUSTINE, source)))
+
     def test_equivalent_cardinals_preserve_printed_wording_in_both_directions(self):
         for original, alternate in [("doze", "12"), ("12", "doze"), ("quatorze", "14"), ("2", "duas")]:
             with self.subTest(original=original):
@@ -256,6 +286,15 @@ class VerificationRegressions(TestCase):
         self.service.semantic_search.search.reset_mock()
         self.assertEqual(self.verify(AUGUSTINE, quote, matched).status_code, "CONFIRMADA_EXATA")
         self.service.semantic_search.search.assert_not_called()
+
+    @patch.object(vf, "_ALWAYS_RUN_SEMANTIC", False)
+    def test_unavailable_semantic_retry_is_not_reported_as_a_missing_quote(self):
+        unrelated = self.source(AUGUSTINE, "Um trecho sem relevância para o tema procurado.")
+        self.service.semantic_search.search.side_effect = RuntimeError("modelo indisponível")
+        result = self.verify(AUGUSTINE, "A esperança é um bem da alma", unrelated)
+        self.service.semantic_search.search.assert_called_once()
+        self.assertEqual(result.status_code, "BUSCA_INDISPONIVEL")
+        self.assertIsNone(result.reference)
 
     def test_maxim_spelling_variants_keep_the_source_and_its_provenance(self):
         quote = "Ama e faz o que quiseres"

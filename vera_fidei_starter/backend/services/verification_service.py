@@ -11,7 +11,7 @@ from services.citation_integrity import (
     normalize_with_offsets as _normalize_for_search_with_offsets,
 )
 from services.citation_pages import locate_passage
-from services.citation_variants import call_span, inversion_span, numeric_span, search_variants
+from services.citation_variants import call_span, inversion_span, numeric_span, search_variants, supported_context
 
 from models.database import SessionLocal, Chunk, Book, BookFile, Translation, VerifiedPassage, init_db
 from schemas.citation import VerifyCitationRequest, VerifyCitationResponse, MatchReference
@@ -126,9 +126,12 @@ def _provenance(book, chunk, text: str, start: int, toc: tuple[str, ...] = ()) -
         # Some files have no outline. Their running header can include the author's name.
         head = _normalize_for_search(text[:min(start, 140)])
         editorial |= bool(re.match(r"^(?:\w+ ){0,5}(?:introducao|prefacio|apresentacao|nota do editor|teses caracteristicas)\b", head))
+        editorial |= bool(re.search(r"^\s*notas\s*$", text[:start], re.I | re.M))
     lead = _normalize_for_search(text[max(0, start - 240):start], keep_numbers=True)
     # Numbered notes may be embedded in chapters. A verse number alone is not a note.
-    if re.search(r"\b\d{1,4} (?:cf |cfr |ver |apud |expressao semelhante\b).{0,135}$", lead):
+    if re.search(r"\b\d{1,4} (?:cf |cfr |apud |expressao semelhante\b).{0,135}$", lead):
+        editorial = True
+    if re.search(r"\b(?:dizia[m]?|afirmava[m]?|defendia[m]?|sustentava[m]?)(?: que)?$", lead):
         editorial = True
     if re.search(r"\b(?:doutrina|opiniao|tese|escola)\b.{0,160}\b"
                  r"(?:dizendo|afirmando|defendendo|sustentando) que$", lead):
@@ -837,6 +840,8 @@ class VerificationService:
                 parallel = translation.text[slice(*translated.evidence_span)]
                 if _comparable_difference(query, parallel, translated.conflict):
                     conflict = conflict or translated.conflict
+        if known and not supported_context(text, span):
+            return None
         author, primary = _provenance(book, chunk, text, span[0], toc)
         author_match = _author_name_matches(payload.attributed_to, author)
         if known == "changed_quantity":
@@ -863,9 +868,13 @@ class VerificationService:
             )}
 
         def semantic():
-            return {hit.chunk_id: hit.score for hit in self.semantic_search.search(
-                payload.quote, limit=5, timeout=_SEMANTIC_FALLBACK_TIMEOUT,
-            )}
+            try:
+                return {hit.chunk_id: hit.score for hit in self.semantic_search.search(
+                    payload.quote, limit=5, timeout=_SEMANTIC_FALLBACK_TIMEOUT,
+                )}
+            except (RuntimeError, OSError) as exc:
+                _log.warning("Semantic verification unavailable: %s", type(exc).__name__)
+                raise AcervoSearchUnavailable("Semantic verification unavailable") from exc
 
         try:
             textual = lexical(payload.quote)
