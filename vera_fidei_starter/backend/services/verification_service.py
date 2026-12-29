@@ -7,7 +7,7 @@ from difflib import SequenceMatcher
 from langdetect import detect, LangDetectException
 
 from services.citation_integrity import (
-    compare, exact_span, normalize as _normalize_for_search,
+    compare, exact_span, imperative_contrast, quantity, normalize as _normalize_for_search,
     normalize_with_offsets as _normalize_for_search_with_offsets,
 )
 from services.citation_pages import locate_passage
@@ -409,6 +409,11 @@ def _comparable_difference(query: str, excerpt: str, conflict: str) -> bool:
         return False
     if conflict == "word_boundary":
         return requested in original
+    if conflict in {"wording", "contrast"}:
+        # These differences require a contiguous parallel in compare().
+        return True
+    if conflict == "negation" and imperative_contrast(requested.split(), original.split()):
+        return True
     if conflict == "order":
         # Two nouns in a different order may just be a stylistic inversion.
         terms = [w for w in requested.split() if len(w) >= 3 and w not in {"para", "que", "com"}]
@@ -416,9 +421,9 @@ def _comparable_difference(query: str, excerpt: str, conflict: str) -> bool:
 
     def skeleton(value):
         if conflict == "number":
-            value = re.sub(r"\d+", " ", value)
-        else:
-            value = re.sub(r"\b(nao|nunca|nem|jamais|ninguem|non|ne|nemo|not|never|ja)\b", " ", value)
+            return " ".join(w for w in value.split() if quantity(w) is None)
+        value = re.sub(r"\bnenhum(a?)\b", r"um\1", value)
+        value = re.sub(r"\b(nao|nunca|nem|jamais|ninguem|non|ne|nemo|not|never|ja)\b", " ", value)
         return " ".join(value.split())
 
     words = skeleton(requested)
@@ -532,6 +537,8 @@ def _locate(source_file, query: str, excerpt: str, page: int | None, allow_scan:
 
 
 _DIFFERENCES = {
+    "contrast": "A frase troca os termos afirmados e negados no trecho da fonte.",
+    "wording": "A redação difere em um termo do trecho localizado. Confira se a substituição preserva o sentido.",
     "number": "A quantidade informada difere da quantidade no trecho localizado.",
     "negation": "Há uma diferença de negação que altera o sentido da frase.",
     "word_boundary": "O recorte corta uma palavra da fonte e altera o texto.",

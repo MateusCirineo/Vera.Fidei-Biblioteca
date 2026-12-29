@@ -1,0 +1,138 @@
+"""Replay the original 29 queries, 30 additional queries and two author checks.
+
+Run from the installed backend directory with PGOPTIONS set to
+'-c default_transaction_read_only=on'. Use separate processes for each run:
+    python -B /tmp/review/scripts/check_citations_61.py prod > prod
+    python -B /tmp/review/scripts/check_citations_61.py teste > teste
+
+The review tree contains both scripts and the candidate backend modules.
+On a host with just Python, from the directory holding the two JSONL files:
+    python3 -B scripts/check_citations_61.py --summary 1 [--size 16] [--authors]
+"""
+import argparse
+import hashlib
+import importlib
+import json
+from pathlib import Path
+import sys
+
+
+EXTRA_QUERIES = (
+    ("L01", "São Clemente de Roma", "O amor não divide, o amor não provoca revolta, o amor realiza tudo na concórdia.", None),
+    ("M01", "São Clemente de Roma", "O amor divide, o amor não provoca revolta, o amor realiza tudo na concórdia.", None),
+    ("L02", "Santo Inácio de Antioquia", "Até mesmo as coisas que realizais na carne são espirituais.", None),
+    ("M02", "Santo Inácio de Antioquia", "Até mesmo as coisas que realizais na carne são carnais.", None),
+    ("L03", "Santo Inácio de Antioquia", "Nem toda ferida se cura com o mesmo emplastro.", None),
+    ("M03", "Santo Inácio de Antioquia", "Toda ferida se cura com o mesmo emplastro.", None),
+    ("L04", "São Policarpo de Esmirna", "São servidores de Deus e de Cristo, e não dos homens.", None),
+    ("M04", "São Policarpo de Esmirna", "São servidores dos homens, e não de Deus e de Cristo.", None),
+    ("L05", "Santo Irineu de Lião", "O círculo do Zodíaco é subdividido em 360 partes e cada signo tem 30", None),
+    ("M05", "Santo Irineu de Lião", "O círculo do Zodíaco é subdividido em 365 partes e cada signo tem 30", None),
+    ("L06", "Santo Irineu de Lião", "O que deve mandar e dominar em tudo é a vontade de Deus", None),
+    ("M06", "Santo Irineu de Lião", "O que deve mandar e dominar em tudo é a vontade dos homens", None),
+    ("L07", "São Justino de Roma", "Deus não tem necessidade de nenhuma oferta material dos homens", None),
+    ("M07", "São Justino de Roma", "Deus tem necessidade de uma oferta material dos homens", None),
+    ("L08", "Teófilo de Antioquia", "Conta que foram oito pessoas que se salvaram na arca", None),
+    ("M08", "Teófilo de Antioquia", "Conta que foram nove pessoas que se salvaram na arca", None),
+    ("L09", "Taciano, o Sírio", "Diga-me agora o Flecheiro certeiro como Zéfiro matou Jacinto.", None),
+    ("M09", "Taciano, o Sírio", "Diga-me agora o Flecheiro certeiro como Jacinto matou Zéfiro.", None),
+    ("L10", "Atenágoras de Atenas", "Nossa religião não se mede pelos discursos cuidadosos, mas pela demonstração e ensinamento de obras", None),
+    ("M10", "Atenágoras de Atenas", "Nossa religião se mede pelos discursos cuidadosos, mas pela demonstração e ensinamento de obras", None),
+    ("L11", "Teófilo de Antioquia", "Quanto a mim, confesso que sou cristão e trago esse nome grato a Deus", None),
+    ("M11", "Teófilo de Antioquia", "Quanto a mim, confesso que sou cristão e trago esse nome ingrato a Deus", None),
+    ("L12", "Taciano, o Sírio", "Cessai, portanto, de chamar invenções o que são puras imitações.", None),
+    ("M12", "Taciano, o Sírio", "Não cesseis, portanto, de chamar invenções o que são puras imitações.", None),
+    ("E13", "São Policarpo de Esmirna", "É numa comunidade com todas estas qualidades que Policarpo é formado, educado e feito bispo.", None),
+    ("E14", "São Justino de Roma", "Sua conversão ao cristianismo parece ter ocorrido por volta do ano 132.", None),
+    ("A01", "Santo Agostinho", "O amor não divide, o amor não provoca revolta, o amor realiza tudo na concórdia.", None),
+    ("A02", "São Policarpo de Esmirna", "Nem toda ferida se cura com o mesmo emplastro.", None),
+    ("A03", "Santo Irineu de Lião", "Deus não tem necessidade de nenhuma oferta material dos homens", None),
+    ("A04", "Santo Tomás de Aquino", "O que deve mandar e dominar em tudo é a vontade de Deus", None),
+    ("X07", "São Justino Mártir", "Deus não tem necessidade de nenhuma oferta material dos homens", None),
+    ("X09", "Carta a Diogneto", "Diga-me agora o Flecheiro certeiro como Zéfiro matou Jacinto.", None),
+)
+
+
+def run(mode):
+    installed = Path.cwd()
+    review = Path(__file__).resolve().parent.parent
+    sys.path.insert(0, str(installed))
+    modules = ["services.verification_service", "search.text_search"]
+    if (review / "utils" / "author_detection.py").is_file():
+        modules.append("utils.author_detection")
+    root = review if mode == "teste" else installed
+    for name in modules:
+        package = name.split(".")[0]
+        if mode == "teste":
+            importlib.import_module(package).__path__.insert(0, str(review / package))
+    for name in modules:
+        source = Path(importlib.import_module(name).__file__).resolve()
+        if source != root.joinpath(*name.split(".")).with_suffix(".py").resolve():
+            raise RuntimeError(f"Unexpected module for {mode}: {source}")
+        print(mode, source, file=sys.stderr)
+
+    # The companion script checks SHOW transaction_read_only before any query.
+    sys.path.insert(0, str(review / "scripts"))
+    import check_citations
+
+    check_citations.QUERIES += EXTRA_QUERIES
+    check_citations.run()
+
+
+def read_results(path):
+    with path.open(encoding="utf-8") as stream:
+        # Some PDF library versions emit a deprecation notice before the JSON.
+        return [json.loads(line) for line in stream if line.startswith("{")]
+
+
+def fields(row):
+    ref = row["reference"] or {}
+    return [row["id"], row["status_code"], ref.get("pdf_file_id"),
+            ref.get("pdf_page"), ref.get("is_primary_source")]
+
+
+def display(row, authors):
+    if authors:
+        return (row["author"] or "-")[:35]
+    _, status, pdf, page, primary = fields(row)
+    ref = "-" if pdf is None else f"{pdf}/{page} " + {True: "P", False: "S", None: "?"}[primary]
+    return f"{status:<23}{ref}"
+
+
+def summary(args):
+    prod, test = read_results(args.prod), read_results(args.teste)
+    ids = [row["id"] for row in prod]
+    if (len(ids) != 61 or len(set(ids)) != 61 or ids != [row["id"] for row in test]
+            or ids[29:] != [q[0] for q in EXTRA_QUERIES]):
+        raise ValueError("Expected 61 distinct cases in matching order.")
+    if args.size < 1 or args.summary < 1 or (args.summary - 1) * args.size >= len(ids):
+        raise ValueError("Invalid page or page size.")
+    start = (args.summary - 1) * args.size
+    end = min(start + args.size, len(ids))
+    data = json.dumps([fields(row) for row in prod + test]) + "\n"
+    print("SHA256", hashlib.sha256(data.encode("utf-8")).hexdigest())
+    heading = "AUTOR" if args.authors else "PDF/PAG"
+    print(f"ID  {'PRODUCAO':<23}{heading:<13}{'TESTE':<23}{heading}")
+    for i in range(start, end):
+        print(f"{ids[i]:<4}{display(prod[i], args.authors):<36}{display(test[i], args.authors)}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", nargs="?", choices=("prod", "teste"))
+    parser.add_argument("--summary", type=int, metavar="PAGE")
+    parser.add_argument("--size", type=int, default=16)
+    parser.add_argument("--authors", action="store_true")
+    parser.add_argument("--prod", type=Path, default=Path("prod"))
+    parser.add_argument("--teste", type=Path, default=Path("teste"))
+    args = parser.parse_args()
+    if (args.mode is None) == (args.summary is None):
+        parser.error("Choose prod, teste or --summary PAGE.")
+    if args.summary is not None:
+        summary(args)
+    else:
+        run(args.mode)
+
+
+if __name__ == "__main__":
+    main()

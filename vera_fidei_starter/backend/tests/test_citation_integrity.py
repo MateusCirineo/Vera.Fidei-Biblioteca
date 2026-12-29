@@ -135,3 +135,27 @@ def test_different_verb_is_not_a_polarity_conflict_by_itself():
         "A graça não destrói a natureza, mas a aperfeiçoa",
         "A graça aperfeiçoa a natureza.",
     ) is None
+
+
+@pytest.mark.parametrize("query,source,reason", [
+    ("Falou com cinco discípulos", "Falou com sete discípulos.", "number"),
+    ("Viviam ali doze discípulos", "Viviam ali 13 discípulos.", "number"),
+    ("Não busqueis sempre os bens desta vida passageira", "Buscai sempre os bens desta vida passageira.", "negation"),
+    ("Servi aos pobres e não aos ricos", "Servi aos ricos e não aos pobres.", "contrast"),
+    ("O irmão guardou a palavra recebida com grande tristeza", "O irmão guardou a palavra recebida com grande alegria.", "wording"),
+])
+def test_localized_changes_in_a_parallel_passage(query, source, reason):
+    assert integrity_conflict(query, source) == reason
+
+
+@pytest.mark.parametrize("query,source", [
+    ("Falou com doze discípulos", "Falou com 12 discípulos."),
+    ("Não busqueis sempre os bens desta vida passageira dos ricos", "Buscai sempre os bens desta vida passageira."),
+    ("Os servidores vivem nesta casa", "Os servidores vivem naquela cidade."),
+    ("Não pode já ter Deus por Pai quem não tem a Igreja por Mãe", "Não pode ter Deus por Pai quem não tem a Igreja por Mãe."),
+    ("Fazei o bem aos homens e a todos os pobres", "Fazei o bem aos homens."),
+    ("O povo recebeu a palavra de Deus com verdadeira alegria", "O povo recebeu a palavra de Deus com verdadeira alegria e gratidão."),
+    ("O irmão recebeu o pão da mesa", "O irmão recebeu o pão na mesa."),
+])
+def test_no_conflict_without_a_supported_difference(query, source):
+    assert integrity_conflict(query, source) is None

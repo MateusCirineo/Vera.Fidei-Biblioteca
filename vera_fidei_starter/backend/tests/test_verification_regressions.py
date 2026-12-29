@@ -312,6 +312,25 @@ class VerificationRegressions(TestCase):
                 result = self.verify(AUGUSTINE, quote, self.source(AUGUSTINE, source))
                 self.assertEqual(result.status_code, "NAO_ENCONTRADA", result.matched_excerpt)
 
+    def test_changed_readings_show_the_original_on_the_correct_page(self):
+        from scripts.check_citations_61 import EXTRA_QUERIES
+        queries = {key: (name, text) for key, name, text, _ in EXTRA_QUERIES}
+        justin = next(PDFS.glob("10_*Vol._3*.pdf"))
+        for i, pdf, page in [
+            (2, APOSTOLIC_FATHERS, 54), (4, APOSTOLIC_FATHERS, 86),
+            (6, AGAINST_HERESIES, 139), (7, justin, 24), (8, APOLOGISTS, 159),
+            (11, APOLOGISTS, 121), (12, APOLOGISTS, 42),
+        ]:
+            with self.subTest(case=i):
+                name, query = queries[f"M{i:02}"]
+                literal = queries[f"L{i:02}"][1].rstrip(".")
+                hits = self.source(name, page_text(pdf, page), page=page, pdf=pdf)
+                self.assertEqual(self.verify(name, literal, hits).status_code, "CONFIRMADA_EXATA")
+                changed = self.verify(name, query, hits)
+                self.assertEqual(changed.status_code, "TEXTO_DIVERGENTE")
+                self.assertIn(literal, changed.matched_excerpt)
+                self.assertEqual(changed.reference.pdf_page, page)
+
     def test_author_mentioned_in_third_person_in_an_edition_comment(self):
         text = 'TESES CARACTERÍSTICAS DE UM AUTOR. Para Santo Tomás, a razão é esta. “' + GRACE + '”.'
         result = self.verify(THOMAS, GRACE, self.source(THOMAS, text))

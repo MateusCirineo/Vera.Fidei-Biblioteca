@@ -42,6 +42,20 @@ _FUNCTION_WORDS = frozenset(
     "a o as os e um uma de do da dos das que ao aos por para em no na com "
     "the an of in to and et".split()
 )
+# "Um" and "uma" also serve as articles. Do not treat them as quantities.
+_CARDINALS = dict(zip(
+    "zero dois tres quatro cinco seis sete oito nove dez onze doze treze quatorze quinze "
+    "dezesseis dezessete dezoito dezenove vinte trinta quarenta cinquenta sessenta "
+    "setenta oitenta noventa cem mil".split(),
+    [0, *range(2, 21), *range(30, 101, 10), 1000],
+))
+_CARDINALS.update(duas=2, catorze=14, dezasseis=16, dezassete=17, dezanove=19)
+
+
+def quantity(token: str) -> str | None:
+    if token.isdecimal():
+        return token
+    return str(_CARDINALS[token]) if token in _CARDINALS else None
 
 
 @lru_cache(maxsize=2048)
@@ -157,7 +171,67 @@ def _polarities(words: list[str], common: set[str]) -> dict[str, set[bool]]:
 
 
 def _terms(words: list[str]) -> set[str]:
-    return {w for w in words if not w.isdecimal()} - _NEGATION - _FUNCTION_WORDS
+    return {w for w in words if quantity(w) is None} - _NEGATION - _FUNCTION_WORDS
+
+
+def imperative_contrast(query: list[str], source: list[str]) -> bool:
+    """Portuguese plural imperatives change endings after 'não'."""
+    if not query or not source:
+        return False
+    tail = len(query) - (2 if query[0] == "nao" else 1)
+    if source[0] == "nao":
+        query, source = source, query
+    if query[0] != "nao" or tail < 4 or len(query) < tail + 2 or len(source) < tail + 1:
+        return False
+    negative, positive = query[1], source[0]
+    # Require the rest of the request verbatim. Do not stem arbitrary verbs.
+    if query[2:2 + tail] != source[1:1 + tail] or len(_terms(query[2:2 + tail])) < 3:
+        return False
+    for suffix, ending in (("ai", "eis"), ("ei", "ais"), ("i", "ais")):
+        if positive.endswith(suffix) and negative.endswith(ending):
+            stem = positive[:-len(suffix)]
+            neg_stem = re.sub("qu$", "c", re.sub("gu$", "g", negative[:-len(ending)]))
+            if len(stem) >= 3 and stem == neg_stem:
+                return True
+    return False
+
+
+def _parallel_change(query: list[str], source: list[str], common: set[str]) -> str | None:
+    """Compare locally aligned wording, never just two bags of similar words."""
+    size = len(query)
+    if size > 128 or len(common) < 3:
+        return None
+    if imperative_contrast(query, source):
+        return "negation"
+    for start in range(len(source) - size + 1):
+        if source[start] != query[0]:
+            continue
+        part = source[start:start + size]
+        if "nao" in query and "nao" in part:
+            # "X e não Y" changed to "Y e não X", with the same lead.
+            i, j = query.index("nao"), part.index("nao")
+            left, right = query[i+1:], part[j+1:]
+            pivot = i - 1 - len(right)
+            if (pivot > 0 and left and right and left != right
+                    and query[i-1] == "e" and part[j-1] == "e"
+                    and query[:pivot] == part[:pivot]
+                    and query[pivot:i-1] == right and part[pivot:j-1] == left):
+                return "contrast"
+        if size < 7 or len(common) < 5:
+            continue
+        # One replaced content word, optionally with its preposition.
+        changes = [i for i, (a, b) in enumerate(zip(query, part)) if a != b]
+        if len(changes) == 2:
+            a, b = changes
+            if b != a + 1 or not {query[a], part[a]} <= {"de", "do", "da", "dos", "das"}:
+                continue
+        elif len(changes) != 1:
+            continue
+        end = changes[-1]
+        if (_terms([query[end]]) and _terms([part[end]])
+                and len(_terms(query) & _terms(part)) >= 5):
+            return "wording"
+    return None
 
 
 def _variant_conflict(query: list[str], sentence: list[str], common: set[str]) -> str | None:
@@ -165,14 +239,17 @@ def _variant_conflict(query: list[str], sentence: list[str], common: set[str]) -
     # sentence or an unrelated verse number preceding the first shared term.
     positions = [i for i, w in enumerate(sentence) if w in common]
     first, last = positions[0], positions[-1]
-    if query[0].isdecimal() and first:
+    if quantity(query[0]) is not None and first:
         first -= 1
-    if query[-1].isdecimal():
+    if quantity(query[-1]) is not None:
         last += 1
-    q_numbers = [w for w in query if w.isdecimal()]
-    s_numbers = [w for w in sentence[first:last + 1] if w.isdecimal()]
+    q_numbers = [n for w in query if (n := quantity(w)) is not None]
+    s_numbers = [n for w in sentence[first:last + 1] if (n := quantity(w)) is not None]
     if q_numbers != s_numbers:
         return "number"
+    aligned = _parallel_change(query, sentence, common)
+    if aligned:
+        return aligned
     q_polarities = _polarities(query, common)
     s_polarities = _polarities(sentence, common)
     if any(q_polarities[w].isdisjoint(s_polarities[w]) for w in common):
