@@ -5,6 +5,17 @@ import pytest
 from search.text_search import AcervoSearchUnavailable, TextSearchClient
 
 
+def test_extended_protocol_preserves_all_72_and_adds_distinct_controls():
+    from scripts.check_citations import QUERIES
+    from scripts.check_citations_61 import additions
+    prior = QUERIES + additions(True)
+    extended = QUERIES + additions(True, True)
+    assert len(prior) == 72 and extended[:72] == prior
+    assert len(extended) == len({case[0] for case in extended}) == 90
+    assert len(set(extended)) == 90
+    assert len({(author, quote) for _, author, quote, _ in extended}) == 90
+
+
 def test_restricted_search_checks_index_coverage_and_ranks_the_phrase():
     client = object.__new__(TextSearchClient)
     client.es = Mock()

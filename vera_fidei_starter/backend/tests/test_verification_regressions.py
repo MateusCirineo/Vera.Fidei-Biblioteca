@@ -313,6 +313,42 @@ class VerificationRegressions(TestCase):
                 if altered.matched_excerpt:
                     self.assertIn(original.casefold(), altered.matched_excerpt.casefold())
 
+    def test_latin_and_greek_translation_controls_remain_attached_to_each_source(self):
+        # Parallel editions are linked only in the in-memory fixture. There is
+        # no translation inserted into the library by running the 90 searches.
+        from scripts.check_citations_61 import LANGUAGE_QUERIES
+        originals = {key: text for key, _, text, _ in LANGUAGE_QUERIES}
+        for language, key, author, translated, opposite in [
+            ("la", "G01", CYPRIAN, CHURCH, CHURCH.replace("Não pode", "Pode")),
+            ("grc", "G06", IGNATIUS, WHEAT, "Não " + WHEAT.lower()),
+        ]:
+            with self.subTest(source=key):
+                original = originals[key]
+                hits = self.source(author, original, translation=translated)
+                with self.session() as db:
+                    row = db.get(Chunk, hits[0].chunk_id)
+                    row.book.language = language
+                    row.translations[0].edition_label = "Controle de teste"
+                    db.commit()
+                response = self.verify(author, translated, hits)
+                self.assertEqual(response.status_code, "TRADUCAO_FIEL")
+                self.assertEqual(response.original_language, language)
+                self.assertEqual(response.matched_excerpt, original)
+                self.assertEqual(response.matched_translation, translated)
+                self.assertEqual(response.translation_edition, "Controle de teste")
+                changed = self.verify(author, opposite, hits)
+                self.assert_unsupported(changed)
+                self.assertNotEqual(changed.translation_fidelity, "fiel")
+                self.assert_unsupported(self.verify(author, translated + " e todos os seus discípulos", hits))
+
+    def test_didache_is_an_anonymous_work_not_a_person(self):
+        quote = "Existem dois caminhos: um é o caminho da vida, e o outro, o da morte."
+        hits = self.source("Didaqué", page_text(APOSTOLIC_FATHERS, 198), page=198, pdf=APOSTOLIC_FATHERS)
+        result = self.verify("Didaqué", quote, hits)
+        self.assertEqual(result.status_code, "AUTORIA_NAO_CONFIRMADA")
+        self.assertIsNone(result.author)
+        self.assertEqual(result.reference.pdf_page, 198)
+
     def test_negative_preserved_in_translation_and_in_original_portuguese(self):
         for translated in (False, True):
             with self.subTest(translated=translated):

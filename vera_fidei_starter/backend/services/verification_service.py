@@ -72,7 +72,9 @@ def _author_core(value: str) -> str:
 
 _PERSON_NAMES = {_author_core(name): name for name in PATRISTIC_AUTHORS}
 _PERSON_NAMES.update({_author_core(k): v for k, v in PERSON_ALIASES.items()})
-_WORK_NAMES = {_normalize_for_search(k) for k in WORK_AUTHOR_ALIASES}
+_WORK_NAMES = {_normalize_for_search(k) for k in WORK_AUTHOR_ALIASES} | {
+    "didaque", "didache", "doutrina dos doze apostolos",
+}
 _WORK_PREFIX = re.compile(r"^(?:(?:primeira|segunda|terceira|[ivx]+) )?(?:cartas?|epistolas?|homilias?|tratado|discurso|dialogo|apologia|sermoes|sermao|comentario)\b")
 
 

@@ -14,6 +14,9 @@ controls. The two SHA-256 values then cover each complete run separately,
 including author names (UTF-8 Python json.dumps, no trailing newline).
 For this mode the candidate tree must contain services/verification_service.py
 and services/citation_variants.py. Unchanged modules may come from the installation.
+Use --extended in place of --variants to include all 90 cases. Also provide
+the candidate search/text_search.py to test the new targeted author search.
+Greek test inputs are independent controls, not translations added to the database.
 """
 import argparse
 import hashlib
@@ -74,15 +77,50 @@ VARIANT_QUERIES = (
 )
 
 
-def additions(variants):
+_HOMER = "Gargalhada inextinguível se levantou entre os deuses afortunados"
+_JEREMIAH = "Todo homem se tornou néscio por sua ciência, todo fundidor de ouro se cobriu de vergonha"
+_MAXIM = "Cessai, portanto, de chamar invenções o que são puras imitações."
+AUTHOR_QUERIES = (
+    ("B01", "Homero", _HOMER, None),
+    ("B02", "Taciano, o Sírio", _HOMER, None),
+    ("B03", "Jeremias", _JEREMIAH, None),
+    ("B04", "Teófilo de Antioquia", _JEREMIAH, None),
+    ("B05", "São Paulo", "É Luz tudo o que é manifesto", None),
+    ("B06", "Autor fictício de controle", _MAXIM, None),
+    ("B07", "Santo Agostinho", _MAXIM, None),
+    ("B08", "Inácio de Antioquia", "Nem toda ferida se cura com o mesmo emplastro.", None),
+)
+
+# PL 4 p. 256, Patrística 1 pp. 50, 65, 198. Originals for cross-edition searches:
+# https://el.wikisource.org/wiki/Προς_Ρωμαίους_(Ιγνάτιος_Αντιοχείας) IV.2
+# https://atlas.perseus.tufts.edu/library/passage/urn%3Acts%3AgreekLit%3Atlg1311.tlg001.1st1K-grc1%3A1.1-1.2/
+LANGUAGE_QUERIES = (
+    ("G01", "São Cipriano de Cartago", "Habere jam non potest Deum patrem, qui Ecclesiam non habet matrem.", None),
+    ("G02", "São Cipriano de Cartago", "Habere jam potest Deum patrem, qui Ecclesiam non habet matrem.", None),
+    ("G03", "Santo Inácio de Antioquia", "genitum non factum", None),
+    ("G04", "Santo Inácio de Antioquia", "gerado não criado", None),
+    ("G05", "Santo Inácio de Antioquia", "genitum factum", None),
+    ("G06", "Santo Inácio de Antioquia", "σῖτός εἰμι τοῦ θεοῦ καὶ δι' ὀδόντων θηρίων ἀλήθομαι", None),
+    ("G07", "Santo Inácio de Antioquia", "Não sou trigo de Deus e sou moído pelos dentes das feras", None),
+    ("G08", "Didaqué", "Ὁδοὶ δύο εἰσί, μία τῆς ζωῆς καὶ μια τοῦ θανάτου", None),
+    ("G09", "Didaqué", "Existem dois caminhos: um é o caminho da vida, e o outro, o da morte.", None),
+    ("G10", "Didaqué", "Existem três caminhos: um é o caminho da vida, e o outro, o da morte.", None),
+)
+
+
+def additions(variants, extended=False):
+    if extended:
+        return EXTRA_QUERIES + VARIANT_QUERIES + AUTHOR_QUERIES + LANGUAGE_QUERIES
     return EXTRA_QUERIES + VARIANT_QUERIES if variants else EXTRA_QUERIES
 
 
-def run(mode, variants=False):
+def run(mode, variants=False, extended=False):
     installed = Path.cwd()
     review = Path(__file__).resolve().parent.parent
     sys.path.insert(0, str(installed))
     root = review if mode == "teste" else installed
+    if extended and mode == "teste" and not (root / "search/text_search.py").is_file():
+        raise RuntimeError("The candidate author search is missing")
     modules = {"services.verification_service": root, "search.text_search": root}
     if variants:
         if mode == "teste":
@@ -106,7 +144,7 @@ def run(mode, variants=False):
     sys.path.insert(0, str(review / "scripts"))
     import check_citations
 
-    check_citations.QUERIES += additions(variants)
+    check_citations.QUERIES += additions(variants, extended)
     check_citations.run()
 
 
@@ -134,7 +172,7 @@ def summary(args):
     prod, test = read_results(args.prod), read_results(args.teste)
     ids = [row["id"] for row in prod]
     expected = "R1 R2 S1 S2 N1 N2 C3 C4 C1 C2 E1 E2 EX1 EX2 T1 T2 T3 I1 I2 A1 A2 A3 A4 M1 M2 D1 D2 H1 H2".split()
-    expected.extend(q[0] for q in additions(args.variants))
+    expected.extend(q[0] for q in additions(args.variants, args.extended))
     if ids != expected or ids != [row["id"] for row in test]:
         raise ValueError(f"Expected {len(expected)} distinct cases in matching order.")
     if args.size < 1 or args.summary < 1 or (args.summary - 1) * args.size >= len(ids):
@@ -161,15 +199,17 @@ def main():
     parser.add_argument("--size", type=int, default=16)
     parser.add_argument("--authors", action="store_true")
     parser.add_argument("--variants", action="store_true", help="Append the 11 Augustine controls (72 total)")
+    parser.add_argument("--extended", action="store_true", help="Add authors and languages to the 72 (90 total)")
     parser.add_argument("--prod", type=Path, default=Path("prod"))
     parser.add_argument("--teste", type=Path, default=Path("teste"))
     args = parser.parse_args()
+    args.variants |= args.extended
     if (args.mode is None) == (args.summary is None):
         parser.error("Choose prod, teste or --summary PAGE.")
     if args.summary is not None:
         summary(args)
     else:
-        run(args.mode, args.variants)
+        run(args.mode, args.variants, args.extended)
 
 
 if __name__ == "__main__":
