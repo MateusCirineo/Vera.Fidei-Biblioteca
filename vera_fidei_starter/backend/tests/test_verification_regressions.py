@@ -248,3 +248,36 @@ class VerificationRegressions(TestCase):
         self.assertEqual(result.status_code, "AUTORIA_NAO_CONFIRMADA")
         self.assertEqual(result.matched_excerpt, GRACE)
         self.assertFalse(result.reference.collection)
+
+    def test_titles_do_not_hide_an_author_alias(self):
+        quote = "Doente durante 12 anos, foi curada pela vinda do Senhor"
+        result = self.verify(IRENAEUS, quote, self.source("Santo Ireneu de Lião", quote))
+        self.assertEqual(result.status_code, "CONFIRMADA_EXATA")
+
+    def test_incidental_overlap_does_not_claim_a_contradiction(self):
+        for quote, source in [
+            ("Ama e faz o que quiseres", "Ele se irritará se o quiseres adorar, pois ele é bom e ama a Deus."),
+            ("Imortal é a alma", "Portanto, a alma é imortal."),
+            ("Cristo escolheu 12 apóstolos", "Deus escolheu em Cristo os seus membros antes da criação do mundo."),
+            ("Destrói a esperança", "E, por isso, não destrói totalmente a razão de esperança."),
+            ("Podemos amar o que não conhecemos",
+             "Nesta vida não podemos amar a Deus perfeitamente, pois não conhecemos Deus perfeitamente."),
+        ]:
+            with self.subTest(quote=quote):
+                result = self.verify(AUGUSTINE, quote, self.source(AUGUSTINE, source))
+                self.assertEqual(result.status_code, "NAO_ENCONTRADA", result.matched_excerpt)
+
+    def test_author_mentioned_in_third_person_in_an_edition_comment(self):
+        text = 'TESES CARACTERÍSTICAS DE UM AUTOR. Para Santo Tomás, a razão é esta. “' + GRACE + '”.'
+        result = self.verify(THOMAS, GRACE, self.source(THOMAS, text))
+        self.assertEqual(result.status_code, "AUTORIA_NAO_CONFIRMADA")
+        self.assertFalse(result.reference.is_primary_source)
+        self.assertIsNone(result.author)
+
+    def test_variation_can_drop_an_adverb_but_not_a_negation(self):
+        hits = self.source(CYPRIAN, CHURCH + ".")
+        variant = CHURCH.replace("pode ter", "pode já ter")
+        self.assertEqual(self.verify(CYPRIAN, variant, hits).status_code, "PARAFRASE_PLAUSIVEL")
+        result = self.verify(CYPRIAN, variant.replace("Não pode", "Pode"), hits)
+        self.assertEqual(result.status_code, "TEXTO_DIVERGENTE")
+        self.assertIn("Não pode", result.matched_excerpt)

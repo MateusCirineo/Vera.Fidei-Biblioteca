@@ -69,12 +69,16 @@ def _author_core(value: str | None) -> str:
     return re.sub(r"\s+", " ", norm).strip()
 
 
+def _canonical_name(value: str) -> str:
+    # The alias registry includes bare names as well as titles.
+    bare = re.sub(r"^(?:santo|santa|sao|beato|beata|papa|padre)\s+", "", _normalize_for_alias(value))
+    return resolve_author_alias(value) or resolve_author_alias(bare) or value
+
+
 def _author_name_matches(left: str | None, right: str | None) -> bool:
     if not left or not right:
         return False
-    first, second = (
-        _author_core(resolve_author_alias(value) or value) for value in (left, right)
-    )
+    first, second = (_author_core(_canonical_name(v)) for v in (left, right))
     if not first or not second:
         return False
     short, long = sorted((first, second), key=len)
@@ -111,9 +115,14 @@ def _provenance(book, chunk, text: str, start: int, toc: tuple[str, ...] = ()) -
     if not toc:
         # Some files have no outline. Their running header can include the author's name.
         head = _normalize_for_search(text[:min(start, 140)])
-        editorial |= bool(re.match(r"^(?:\w+ ){0,5}(?:introducao|prefacio|apresentacao|nota do editor)\b", head))
+        editorial |= bool(re.match(r"^(?:\w+ ){0,5}(?:introducao|prefacio|apresentacao|nota do editor|teses caracteristicas)\b", head))
     lead = _normalize_for_search(text[max(0, start - 165):start])
     if re.search(r"\b(?:adagio(?: teologico)?|segundo o autor|como (?:diz|escreve) \w+(?: \w+){0,3})$", lead):
+        editorial = True
+    # A quoted sentence in an editor's account of another author's position
+    # is secondary evidence even when the edition bears that author's name.
+    quoted = text[:start].rstrip().endswith(('"', '“', '«'))
+    if quoted and re.search(r"\b(?:para|segundo|conforme) (?:santo|santa|sao|sto|sta|papa) \w+\b", lead):
         editorial = True
     primary = bool(book.is_primary_source) and not editorial
     if not primary:
@@ -121,7 +130,7 @@ def _provenance(book, chunk, text: str, start: int, toc: tuple[str, ...] = ()) -
     section_author = resolve_author_alias(toc[0]) if toc and _collective(book.author) else None
     for value in (section_author, chunk.chunk_author, book.canonical_author, book.author):
         if value and not _collective(value):
-            return resolve_author_alias(value) or value, True
+            return _canonical_name(value), True
     return None, True
 
 
@@ -373,6 +382,30 @@ def _maxim_span(query: str, attributed_to: str, text: str) -> tuple[int, int] | 
                 if span:
                     return span
     return None
+
+
+def _comparable_difference(query: str, excerpt: str, conflict: str) -> bool:
+    """A disagreement requires an identifiable parallel, even on a real PDF page."""
+    requested = _normalize_for_search(query, keep_numbers=True)
+    original = _normalize_for_search(excerpt, keep_numbers=True)
+    if not requested:
+        return False
+    if conflict == "word_boundary":
+        return requested in original
+    if conflict == "order":
+        # Two nouns in a different order may just be a stylistic inversion.
+        terms = [w for w in requested.split() if len(w) >= 3 and w not in {"para", "que", "com"}]
+        return len(set(terms)) >= 3 and set(terms) <= set(original.split())
+
+    def skeleton(value):
+        if conflict == "number":
+            value = re.sub(r"\d+", " ", value)
+        else:
+            value = re.sub(r"\b(nao|nunca|nem|jamais|ninguem|non|ne|nemo|not|never|ja)\b", " ", value)
+        return " ".join(value.split())
+
+    words = skeleton(requested)
+    return bool(words and f" {words} " in f" {skeleton(original)} ")
 
 
 def _wording_similarity(query: str, evidence: str) -> float:
@@ -744,10 +777,14 @@ class VerificationService:
             excerpt = text[slice(*span)]
         # A loosely related sentence with a number or negation is not a
         # counterexample. Require shared words from the same passage.
-        if conflict and not located and _lexical_anchor(query, excerpt, None) < .45:
+        if conflict and not _comparable_difference(query, excerpt, conflict):
             return None
         if not exact and translation and fidelity == "imprecisa":
-            conflict = conflict or compare(query, translation.text).conflict
+            translated = compare(query, translation.text)
+            if translated.conflict and translated.evidence_span:
+                parallel = translation.text[slice(*translated.evidence_span)]
+                if _comparable_difference(query, parallel, translated.conflict):
+                    conflict = conflict or translated.conflict
         author, primary = _provenance(book, chunk, text, span[0], toc)
         author_match = _author_name_matches(payload.attributed_to, author)
         score = self.scorer.combine(text_score, semantic_score, author_match)
