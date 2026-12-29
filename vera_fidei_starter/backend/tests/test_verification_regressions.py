@@ -52,6 +52,7 @@ class VerificationRegressions(TestCase):
         self.service.classifier = vf.DeterministicClassifier()
         self.service.explainer = vf.ResultExplainer()
         self.service.text_search = Mock()
+        self.service.text_search.search_in_chunks.return_value = ([], True)
         self.service.semantic_search = Mock()
         self.service.semantic_search.search.return_value = []
 
@@ -99,6 +100,47 @@ class VerificationRegressions(TestCase):
             self.assertTrue(result.matched_excerpt)
         if result.matched_excerpt:
             self.assertIsNotNone(result.reference)
+
+    def test_searches_the_requested_writer_before_judging_another_author(self):
+        other = self.source(CYPRIAN, GRACE)
+        own = self.source("Agostinho de Hipona", GRACE, page=35)
+        self.service.text_search.search_in_chunks.return_value = (own, True)
+        result = self.verify(AUGUSTINE, GRACE, other)
+        self.assertEqual(result.status_code, "CONFIRMADA_EXATA")
+        self.assertEqual(result.reference.pdf_page, 35)
+        self.assertEqual(self.service.text_search.search_in_chunks.call_args.args[1], [own[0].chunk_id])
+
+    def test_other_authors_require_searchable_works_and_a_completed_search(self):
+        other = self.source(CYPRIAN, GRACE)
+        self.source(AUGUSTINE, "Nota de estudo.", primary=False)
+        self.source(AUGUSTINE, "Introdução do editor.")
+        with self.session() as db:
+            db.get(Chunk, 3).chapter_or_section = "Introdução"
+            db.commit()
+        result = self.verify(AUGUSTINE, GRACE, other)
+        self.assertEqual(result.status_code, "ATRIBUICAO_NAO_VERIFICAVEL")
+        self.service.text_search.search_in_chunks.assert_not_called()
+        self.source(AUGUSTINE, "O amor é a vida da alma.")
+        self.service.text_search.search_in_chunks.return_value = ([], False)
+        self.assertEqual(self.verify(AUGUSTINE, GRACE, other).status_code, "AUTORIA_NAO_CONFIRMADA")
+        self.service.text_search.search_in_chunks.return_value = ([], True)
+        result = self.verify(AUGUSTINE, GRACE, other)
+        self.assertEqual(result.status_code, "ATRIBUICAO_DUVIDOSA")
+        self.assertEqual(result.author, CYPRIAN)
+        self.assertEqual(result.confidence, "Baixa")
+        self.service.text_search.search_in_chunks.side_effect = vf.AcervoSearchUnavailable()
+        self.assertEqual(self.verify(AUGUSTINE, GRACE, other).status_code, "BUSCA_INDISPONIVEL")
+
+    def test_rechecks_an_anthology_by_the_name_on_each_chunk(self):
+        wrong = self.source(CYPRIAN, GRACE)
+        own = self.source("Padres Apostólicos", GRACE, page=12)
+        with self.session() as db:
+            db.get(Chunk, own[0].chunk_id).chunk_author = IGNATIUS
+            db.commit()
+        self.service.text_search.search_in_chunks.return_value = (own, True)
+        result = self.verify("Inácio de Antioquia", GRACE, wrong)
+        self.assertEqual(result.status_code, "CONFIRMADA_EXATA")
+        self.assertEqual(result.author, IGNATIUS)
 
     def test_notes_and_reported_speech_are_not_primary_evidence(self):
         for heading, source, quote in [
@@ -381,7 +423,7 @@ class VerificationRegressions(TestCase):
             db.add(Translation(chunk_id=hits[0].chunk_id, language="pt", text="Uma tradução alheia."))
             db.commit()
         result = self.verify(AUGUSTINE, quote, hits[:1])
-        self.assertEqual(result.status_code, "AUTORIA_NAO_CONFIRMADA")
+        self.assertEqual(result.status_code, "ATRIBUICAO_DUVIDOSA")
         self.assertEqual(result.reference.pdf_page, 6)
         self.assertIsNone(result.matched_translation)
         self.assertNotEqual(result.author, AUGUSTINE)
@@ -418,7 +460,7 @@ class VerificationRegressions(TestCase):
         hits = self.source("Carta a Diogneto", page_text(APOLOGISTS, 47), page=47, pdf=APOLOGISTS)
         for name, code in (("Taciano, o Sírio", "CONFIRMADA_EXATA"),
                            ("Carta a Diogneto", "AUTORIA_NAO_CONFIRMADA"),
-                           ("Teófilo de Antioquia", "AUTORIA_NAO_CONFIRMADA")):
+                           ("Teófilo de Antioquia", "ATRIBUICAO_NAO_VERIFICAVEL")):
             with self.subTest(name=name):
                 result = self.verify(name, quote, hits)
                 self.assertEqual(result.status_code, code)

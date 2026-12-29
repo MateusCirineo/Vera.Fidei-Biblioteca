@@ -414,6 +414,43 @@ class TextSearchClient:
             ))
         return hits
 
+    def search_in_chunks(self, query: str, chunk_ids: list[int], limit: int = 10) -> tuple[list[TextSearchHit], bool]:
+        """Search a writer's scope, including chunks indexed under an anthology.
+
+        The filter alone determines total hits. Scored clauses are optional so
+        an empty or partial index cannot be mistaken for a completed negative.
+        """
+        matches = []
+        covered = 0
+        for offset in range(0, len(chunk_ids), 10000):
+            batch = chunk_ids[offset:offset + 10000]
+            body = {
+                "size": limit, "track_total_hits": True, "_source": ["chunk_id"],
+                "query": {"bool": {
+                    "filter": [{"terms": {"chunk_id": batch}}],
+                    "should": [
+                        {"multi_match": {"query": query, "fields": ["text", "translation_text"],
+                                         "type": "phrase", "boost": 5}},
+                        {"multi_match": {"query": query, "fields": ["text", "translation_text"]}},
+                    ],
+                    "minimum_should_match": 0,
+                }},
+            }
+            try:
+                response = self.es.search(index=ES_INDEX, body=body)
+                if response.get("timed_out") or response.get("_shards", {}).get("failed"):
+                    raise AcervoSearchUnavailable("Incomplete author search")
+                data = response["hits"]
+                total = data["total"]
+                if total["relation"] == "eq" and total["value"] == len(batch):
+                    covered += len(batch)
+                matches.extend(TextSearchHit(chunk_id=h["_source"]["chunk_id"], score=h["_score"], excerpt="")
+                               for h in data["hits"] if (h["_score"] or 0) > 0)
+            except Exception as exc:
+                raise AcervoSearchUnavailable("Author search failed") from exc
+        matches.sort(key=lambda h: (-h.score, h.chunk_id))
+        return matches[:limit], bool(chunk_ids) and covered == len(chunk_ids)
+
     def _build_acervo_es_body(
         self,
         expanded_query: str,

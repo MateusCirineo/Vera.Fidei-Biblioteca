@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from difflib import SequenceMatcher
 
 from langdetect import detect, LangDetectException
+from sqlalchemy import or_
 
 from services.citation_integrity import (
     compare, exact_span, imperative_contrast, quantity, normalize as _normalize_for_search,
@@ -118,6 +119,26 @@ _EDITORIAL_HEADING = re.compile(
     r"nota (?:do|da) (?:editor|tradutor|editora)|comentario editorial|bibliografia|"
     r"estudo introdutorio|sumario|indice|teses caracteristicas)\b"
 )
+
+
+def _author_scope(db, requested: str) -> list[int]:
+    """Resolve names from the catalogue, including authors within a collection."""
+    books = db.query(Book.id, Book.canonical_author, Book.author).filter(Book.is_primary_source.is_(True))
+    owned = {key for key, canonical, name in books if _author_name_matches(requested, canonical or name)}
+    names = db.query(Chunk.chunk_author).filter(Chunk.chunk_author.isnot(None)).distinct()
+    aliases = {name for name, in names if _author_name_matches(requested, name)}
+    if not owned and not aliases:
+        return []
+    rows = db.query(Chunk.id, Chunk.book_id, Chunk.chunk_author, Chunk.chapter_or_section).join(
+        Book, Book.id == Chunk.book_id,
+    ).filter(
+        Book.is_primary_source.is_(True),
+        or_(Chunk.book_id.in_(owned), Chunk.chunk_author.in_(aliases)),
+        Chunk.source_fidelity != "unverified_ocr",
+    )
+    return [cid for cid, bid, name, section in rows
+            if (name in aliases or (bid in owned and (not name or _collective(name))))
+            and not _EDITORIAL_HEADING.match(_normalize_for_search(section or ""))]
 
 
 def _provenance(book, chunk, text: str, start: int, toc: tuple[str, ...] = ()) -> tuple[str | None, bool]:
@@ -863,6 +884,35 @@ class VerificationService:
             similarity, anchor, bool(located),
         )
 
+    def _review_author(self, payload, language, result):
+        requested = payload.attributed_to
+        if (result.status_code != "AUTORIA_NAO_CONFIRMADA" or not result.author
+                or _is_work(requested) or _collective(requested)):
+            return result
+        with SessionLocal() as db:
+            ids = _author_scope(db, requested)
+        if not ids:
+            return result.model_copy(update={
+                "status_code": "ATRIBUICAO_NAO_VERIFICAVEL", "label": "Atribuição não verificável",
+                "explanation": "O trecho aparece em obra de outro autor. Não identifiquei texto primário "
+                               "pesquisável do autor solicitado no catálogo. A autoria permanece em aberto.",
+            })
+        hits, covered = self.text_search.search_in_chunks(payload.quote, ids)
+        if hits:
+            scoped = self._evaluate(payload, language, {h.chunk_id: h.score for h in hits}, {})
+            if scoped.status_code in {"CONFIRMADA_EXATA", "TRADUCAO_FIEL", "PARAFRASE_PLAUSIVEL"}:
+                return scoped
+        if not covered:
+            return result.model_copy(update={
+                "explanation": "O trecho foi localizado em outra obra. A cobertura do índice para o autor "
+                               "solicitado é incompleta, o que impede avaliar a atribuição.",
+            })
+        return result.model_copy(update={
+            "status_code": "ATRIBUICAO_DUVIDOSA", "label": "Atribuição duvidosa",
+            "explanation": "O trecho foi localizado em obra de outro autor. A busca nas passagens indexadas "
+                           "do autor solicitado não confirmou a atribuição. Isso não prova que seja falsa.",
+        })
+
     def verify(self, payload: VerifyCitationRequest) -> VerifyCitationResponse:
         language = _detect_language(payload.quote, hint=payload.language)
 
@@ -888,7 +938,7 @@ class VerificationService:
             seen = set(textual) | set(related)
             result = self._evaluate(payload, language, textual, related)
             if result.status_code != "NAO_ENCONTRADA":
-                return result
+                return self._review_author(payload, language, result)
 
             # Even a full page of lexical hits may contain no usable evidence.
             # Each pass releases the DB connection before the next search.
@@ -902,11 +952,11 @@ class VerificationService:
                     seen.update(extra)
                     result = self._evaluate(payload, language, extra, {})
                     if result.status_code != "NAO_ENCONTRADA":
-                        return result
+                        return self._review_author(payload, language, result)
             if not ran_semantic:
                 extra = {i: score for i, score in semantic().items() if i not in seen}
                 if extra:
-                    return self._evaluate(payload, language, {}, extra)
+                    return self._review_author(payload, language, self._evaluate(payload, language, {}, extra))
             return result
         except AcervoSearchUnavailable:
             return VerifyCitationResponse(
