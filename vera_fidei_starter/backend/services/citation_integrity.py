@@ -35,6 +35,10 @@ _NUMBER_WORD = re.compile(r"(?<=\d)(?=[^\W\d_])")
 _SEPARATORS = re.compile(r"\W+")
 _SENTENCE = re.compile(r"[^.!?;:…]+")
 _PORTUGUESE_E = re.compile(r"\b[eé]\b")
+_DENIED_REPORT = re.compile(
+    r"\b(?:nao|nunca|jamais) (?:se )?(?:posso|podes|pode|podemos|podeis|podem) "
+    r"(?:dizer|afirmar|admitir) que $"
+)
 _NEGATION = frozenset(
     "nao nunca nem jamais ninguem nada nenhum nenhuma non ne nemo nullus nihil "
     "not never neither nobody nothing nadie aucun aucunement".split()
@@ -132,15 +136,19 @@ def _negator(words: list[str], index: int) -> int | None:
 
 
 def _preceding_negation(source: str, normalized: str, offsets: list[int], start: int) -> int | None:
-    # The longest supported prefix contains three short words. Reject a match
-    # across punctuation, e.g. "Não! A paz..." is not "não a paz...".
-    previous = normalized[max(0, start - 48):start].split()
-    index = _negator(previous, len(previous))
-    if index is None:
-        return None
-    pos = start - len(" ".join(previous[index:])) - 1
+    left = max(0, start - 48)
+    # Keep the denial when the match starts at the claim after "que".
+    if report := _DENIED_REPORT.search(normalized, left, start):
+        pos = report.start()
+    else:
+        previous = normalized[left:start].split()
+        index = _negator(previous, len(previous))
+        if index is None:
+            return None
+        pos = start - len(" ".join(previous[index:])) - 1
     if pos and normalized[pos - 1] != " ":
         return None
+    # "Não! A paz..." is not "não a paz...".
     if not re.search(r"[.!?,;:…]", source[offsets[pos]:offsets[start]]):
         return pos
     return None

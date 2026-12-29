@@ -277,6 +277,26 @@ class VerificationRegressions(TestCase):
                 result = self.verify(AUGUSTINE, quote, self.source(AUGUSTINE, source))
                 self.assertEqual(result.status_code, "PARAFRASE_PLAUSIVEL")
 
+    def test_exact_match_keeps_the_denial_introducing_the_claim(self):
+        hits = self.source(IRENAEUS, page_text(AGAINST_HERESIES, 310), page=310, pdf=AGAINST_HERESIES)
+        result = self.verify(IRENAEUS, "A alma é mortal", hits)
+        self.assertEqual(result.status_code, "TEXTO_DIVERGENTE")
+        self.assertIn("não podem dizer que a alma é mortal", result.matched_excerpt)
+        self.assertEqual(result.reference.pdf_page, 310)
+
+    def test_denied_report_applies_only_to_the_dependent_claim(self):
+        quote = "A esperança é inútil"
+        denial = "Não se pode afirmar que a esperança é inútil"
+        hits = self.source(AUGUSTINE, denial + ".")
+        result = self.verify(AUGUSTINE, quote, hits)
+        self.assertEqual(result.status_code, "TEXTO_DIVERGENTE")
+        self.assertIn(denial, result.matched_excerpt)
+        self.assertEqual(self.verify(AUGUSTINE, denial, hits).status_code, "CONFIRMADA_EXATA")
+        later = self.source(AUGUSTINE, f"{denial}. {quote}.")
+        result = self.verify(AUGUSTINE, quote, later)
+        self.assertEqual(result.status_code, "CONFIRMADA_EXATA")
+        self.assertEqual(result.matched_excerpt, quote)
+
     def test_explicit_denial_is_not_support_for_a_variant(self):
         for quote, source in [
             ("Cristo escolheu 12 apóstolos", "É falso que o Senhor escolheu doze discípulos."),
