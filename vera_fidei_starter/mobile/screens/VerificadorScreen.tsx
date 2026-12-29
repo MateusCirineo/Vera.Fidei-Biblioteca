@@ -22,6 +22,8 @@ import { colors } from '../lib/theme'
 
 const statusColors: Record<StatusCode, string> = {
   CONFIRMADA_EXATA: '#22c55e',
+  TEXTO_DIVERGENTE: '#fca5a5',
+  AUTORIA_NAO_CONFIRMADA: '#fcd34d',
   CORRESPONDENCIA_FORTE: '#eab308',
   ATRIBUICAO_DUVIDOSA: '#f97316',
   TRADUCAO_FIEL: '#06b6d4',
@@ -199,7 +201,9 @@ export default function VerificadorScreen({ navigation }: { navigation: any }) {
         {result ? (
           <View style={styles.resultCard}>
             <View style={styles.statusRow}>
-              <Text style={[styles.status, { color: statusColors[result.status_code] }]}>{result.label}</Text>
+              <Text style={[styles.status, { color: statusColors[result.status_code] ?? colors.text }]}>
+                {result.label || 'Resultado da verificação'}
+              </Text>
               <Text style={styles.confidence}>Confiança: {result.confidence}</Text>
             </View>
             {result.author ? <Text style={styles.resultAuthor}>{result.author}</Text> : null}
@@ -207,7 +211,9 @@ export default function VerificadorScreen({ navigation }: { navigation: any }) {
 
             {reference ? (
               <View style={styles.reference}>
-                <Text style={styles.referenceType}>{reference.is_primary_source ? 'Fonte primária' : 'Edição / tradução'}</Text>
+                <Text style={[styles.referenceType, !reference.is_primary_source && styles.supportingSource]}>
+                  {reference.is_primary_source ? 'Fonte primária' : 'Fonte de apoio'}
+                </Text>
                 {reference.edition_label ? <Text style={styles.referenceEdition}>{reference.edition_label}</Text> : null}
                 {location ? <Text style={styles.referenceLocation}>{location}</Text> : null}
                 {reference.source_label ? <Text style={styles.referenceMeta}>Fonte: {reference.source_label}</Text> : null}
@@ -228,8 +234,8 @@ export default function VerificadorScreen({ navigation }: { navigation: any }) {
               </View>
             ) : null}
 
-            <Evidence title="Trecho correspondente" text={result.matched_excerpt} />
             <Evidence title="Contexto anterior" text={result.context_before} />
+            <Evidence title="Trecho da fonte" text={result.matched_excerpt} />
             <Evidence title="Contexto posterior" text={result.context_after} />
             {translationFidelity ? (
               <Text style={[
@@ -279,6 +285,7 @@ const styles = StyleSheet.create({
   resultWork: { color: colors.muted, fontStyle: 'italic' },
   reference: { backgroundColor: colors.background, borderWidth: 1, borderColor: colors.border, borderRadius: 8, padding: 11, gap: 4 },
   referenceType: { color: '#6ee7b7', textTransform: 'uppercase', fontWeight: '900', fontSize: 10 },
+  supportingSource: { color: colors.muted },
   referenceEdition: { color: colors.text, fontWeight: '800' },
   referenceLocation: { color: colors.gold, fontWeight: '700' },
   referenceMeta: { color: colors.tertiary, fontSize: 11 },

@@ -266,11 +266,22 @@ function HistoryEntryCard({
 
       {entry.reference && (
         <p className="mt-2 text-xs text-texto-terciario">
-          {entry.reference.collection}
-          {entry.reference.volume ? `, vol. ${entry.reference.volume}` : ''}
-          {entry.reference.pdf_page ? `, p. ${entry.reference.pdf_page}` : ''}
-          {entry.reference.edition_label ? ` - ${entry.reference.edition_label}` : ''}
+          {[
+            entry.reference.is_primary_source === false ? 'Fonte de apoio' : null,
+            entry.work,
+            entry.reference.collection,
+            entry.reference.volume ? `vol. ${entry.reference.volume}` : null,
+            entry.reference.pdf_page ? `p. ${entry.reference.pdf_page}` : null,
+            entry.reference.edition_label,
+          ].filter(Boolean).join(' · ')}
         </p>
+      )}
+
+      {entry.matched_excerpt && (entry.status_code === 'TEXTO_DIVERGENTE' || entry.status_code === 'AUTORIA_NAO_CONFIRMADA') && (
+        <details className="mt-2 text-xs text-texto-secundario">
+          <summary className="cursor-pointer">Trecho da fonte</summary>
+          <blockquote className="mt-2 border-l-2 border-dourado pl-3 leading-relaxed">{entry.matched_excerpt}</blockquote>
+        </details>
       )}
 
       {entry.variant_analysis && (

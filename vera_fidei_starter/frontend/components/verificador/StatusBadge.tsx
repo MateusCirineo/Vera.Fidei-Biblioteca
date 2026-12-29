@@ -9,6 +9,16 @@ const config: Record<
     text: 'text-green-300',
     label: 'Confirmada',
   },
+  TEXTO_DIVERGENTE: {
+    bg: 'bg-red-900/40',
+    text: 'text-red-300',
+    label: 'Texto divergente',
+  },
+  AUTORIA_NAO_CONFIRMADA: {
+    bg: 'bg-amber-900/40',
+    text: 'text-amber-300',
+    label: 'Autoria não confirmada',
+  },
   CORRESPONDENCIA_FORTE: {
     bg: 'bg-blue-900/40',
     text: 'text-blue-300',
@@ -44,11 +54,17 @@ const config: Record<
 export default function StatusBadge({
   code,
   confidence,
+  fallbackLabel,
 }: {
   code: StatusCode
   confidence: string
+  fallbackLabel?: string
 }) {
-  const { bg, text, label } = config[code]
+  const { bg, text, label } = Object.hasOwn(config, code) ? config[code] : {
+    bg: 'bg-fundo-borda',
+    text: 'text-texto',
+    label: fallbackLabel || 'Resultado da verificação',
+  }
   return (
     <div className="flex items-center gap-3 flex-wrap">
       <span

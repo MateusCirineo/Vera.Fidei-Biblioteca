@@ -70,7 +70,7 @@ export default function VerificationResult({
   return (
     <div className="space-y-5">
       {/* Status */}
-      <StatusBadge code={result.status_code} confidence={result.confidence} />
+      <StatusBadge code={result.status_code} confidence={result.confidence} fallbackLabel={result.label} />
 
       <section className="rounded-lg border border-dourado/20 bg-dourado/5 px-4 py-3">
         <p className="text-xs font-semibold uppercase tracking-wide text-dourado">
@@ -109,28 +109,12 @@ export default function VerificationResult({
 
           {/* Reference card */}
           {result.reference && (
-            <div className="space-y-2">
-              {result.reference.is_primary_source ? (
-                <MatchReferenceCard
-                  reference={result.reference}
-                  quote={originalQuery ?? undefined}
-                  fallbackQuote={result.matched_excerpt ?? undefined}
-                  canOpenPdf={hasPlan(userPlan, 'fiel')}
-                />
-              ) : (
-                <>
-                  <MatchReferenceCard
-                    reference={result.reference}
-                    quote={originalQuery ?? undefined}
-                    fallbackQuote={result.matched_excerpt ?? undefined}
-                    canOpenPdf={hasPlan(userPlan, 'fiel')}
-                  />
-                  <p className="text-xs text-texto-terciario pl-1">
-                    Fonte primária não disponível no acervo atual.
-                  </p>
-                </>
-              )}
-            </div>
+            <MatchReferenceCard
+              reference={result.reference}
+              quote={result.status_code === 'TEXTO_DIVERGENTE' ? result.matched_excerpt ?? originalQuery : originalQuery}
+              fallbackQuote={result.matched_excerpt ?? undefined}
+              canOpenPdf={hasPlan(userPlan, 'fiel')}
+            />
           )}
         </>
       )}
@@ -166,7 +150,7 @@ export default function VerificationResult({
         </div>
       )}
 
-      {/* Texto original + tradução — apenas para resultados confirmados */}
+      {/* Evidência consultada, inclusive quando a autoria ou o texto divergem. */}
       {result.status_code !== 'NAO_ENCONTRADA' && result.matched_excerpt && (
         <div className="space-y-3">
           {/* Indicador de fidelidade */}
@@ -180,13 +164,12 @@ export default function VerificationResult({
             </div>
           )}
 
-          {/* Bloco original latim */}
           <div className="rounded-lg border border-fundo-borda bg-fundo-card p-4 space-y-2">
             <p className="text-xs font-semibold uppercase tracking-wider text-texto-terciario">
-              Texto original ({formatLanguage(result.original_language) || 'latim'})
+              Trecho da fonte{result.original_language ? ` (${formatLanguage(result.original_language)})` : ''}
             </p>
             {result.context_before && (
-              <p className="text-xs text-texto-terciario leading-relaxed line-clamp-2">
+              <p className="text-xs text-texto-terciario leading-relaxed">
                 {result.context_before}
               </p>
             )}
@@ -194,7 +177,7 @@ export default function VerificationResult({
               {result.matched_excerpt}
             </blockquote>
             {result.context_after && (
-              <p className="text-xs text-texto-terciario leading-relaxed line-clamp-2">
+              <p className="text-xs text-texto-terciario leading-relaxed">
                 {result.context_after}
               </p>
             )}
@@ -249,7 +232,7 @@ export default function VerificationResult({
             Exportar referência acadêmica
           </p>
           <p className="mt-1 text-xs text-texto-terciario">
-            Gere a citação desta fonte para uso em trabalhos e pesquisas.
+            A referência identifica a obra consultada. O laudo registra o veredito sobre a citação.
           </p>
           <div className="mt-3 flex flex-wrap gap-2">
             {([

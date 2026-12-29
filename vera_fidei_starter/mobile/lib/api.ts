@@ -269,6 +269,8 @@ export interface VerifyReference {
 
 export type StatusCode =
   | 'CONFIRMADA_EXATA'
+  | 'TEXTO_DIVERGENTE'
+  | 'AUTORIA_NAO_CONFIRMADA'
   | 'ATRIBUICAO_DUVIDOSA'
   | 'CORRESPONDENCIA_FORTE'
   | 'TRADUCAO_FIEL'
