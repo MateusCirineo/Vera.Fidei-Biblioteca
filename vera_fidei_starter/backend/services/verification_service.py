@@ -34,7 +34,7 @@ from utils.language import (
 from utils.author_detection import (
     detect_author,
     detect_canonical_title,
-    resolve_author_alias,
+    PATRISTIC_AUTHORS, PERSON_ALIASES, WORK_AUTHOR_ALIASES,
     _normalize_for_alias,
 )
 
@@ -69,14 +69,29 @@ def _author_core(value: str | None) -> str:
     return re.sub(r"\s+", " ", norm).strip()
 
 
+_PERSON_NAMES = {_normalize_for_search(name): name for name in PATRISTIC_AUTHORS}
+_PERSON_NAMES.update({_normalize_for_search(k): v for k, v in PERSON_ALIASES.items()})
+_WORK_NAMES = {_normalize_for_search(k) for k in WORK_AUTHOR_ALIASES}
+_WORK_PREFIX = re.compile(r"^(?:(?:primeira|segunda|terceira|[ivx]+) )?(?:cartas?|epistolas?|homilias?|tratado|discurso|dialogo|apologia|sermoes|sermao|comentario)\b")
+
+
+def _is_work(value: str | None) -> bool:
+    key = _normalize_for_search(value or "")
+    return key in _WORK_NAMES or bool(_WORK_PREFIX.match(key))
+
+
+def _registered_person(value: str) -> str | None:
+    key = _normalize_for_search(value)
+    bare = re.sub(r"^(?:santo|santa|sao|beato|beata|papa|padre)\s+", "", key)
+    return _PERSON_NAMES.get(key) or _PERSON_NAMES.get(bare)
+
+
 def _canonical_name(value: str) -> str:
-    # The alias registry includes bare names as well as titles.
-    bare = re.sub(r"^(?:santo|santa|sao|beato|beata|papa|padre)\s+", "", _normalize_for_alias(value))
-    return resolve_author_alias(value) or resolve_author_alias(bare) or value
+    return _registered_person(value) or value
 
 
 def _author_name_matches(left: str | None, right: str | None) -> bool:
-    if not left or not right:
+    if not left or not right or _is_work(left) or _is_work(right):
         return False
     first, second = (_author_core(_canonical_name(v)) for v in (left, right))
     if not first or not second:
@@ -127,9 +142,18 @@ def _provenance(book, chunk, text: str, start: int, toc: tuple[str, ...] = ()) -
     primary = bool(book.is_primary_source) and not editorial
     if not primary:
         return None, False
-    section_author = resolve_author_alias(toc[0]) if toc and _collective(book.author) else None
-    for value in (section_author, chunk.chunk_author, book.canonical_author, book.author):
-        if value and not _collective(value):
+    # Only a complete author heading may override an anthology's imported
+    # metadata. A chapter about another writer is not an author credit.
+    names = (chunk.chunk_author, book.canonical_author, book.author)
+    anthology = any(_collective(n) or _is_work(n) for n in names)
+    if toc and anthology:
+        section_author = _registered_person(toc[0])
+        if section_author:
+            return section_author, True
+        if _is_work(toc[0]) and _is_work(chunk.chunk_author):
+            return None, True
+    for value in names:
+        if value and not _collective(value) and not _is_work(value):
             return _canonical_name(value), True
     return None, True
 

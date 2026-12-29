@@ -18,6 +18,7 @@ from services import verification_service as vf
 PDFS = Path(__file__).resolve().parents[1] / "pdfs"
 APOSTOLIC_FATHERS = next(PDFS.glob("9_*Vol._1*.pdf"))
 AGAINST_HERESIES = next(PDFS.glob("8_*Vol._4*.pdf"))
+APOLOGISTS = next(PDFS.glob("7_*Vol._2*.pdf"))
 IRENAEUS = "Santo Irineu de Lião"
 IGNATIUS = "Santo Inácio de Antioquia"
 CYPRIAN = "São Cipriano de Cartago"
@@ -253,6 +254,33 @@ class VerificationRegressions(TestCase):
         quote = "Doente durante 12 anos, foi curada pela vinda do Senhor"
         result = self.verify(IRENAEUS, quote, self.source("Santo Ireneu de Lião", quote))
         self.assertEqual(result.status_code, "CONFIRMADA_EXATA")
+
+    def test_person_heading_owns_its_section_even_if_chunk_lists_a_different_work(self):
+        quote = "Diga-me agora o Flecheiro certeiro como Zéfiro matou Jacinto."
+        hits = self.source("Carta a Diogneto", page_text(APOLOGISTS, 47), page=47, pdf=APOLOGISTS)
+        for name, code in (("Taciano, o Sírio", "CONFIRMADA_EXATA"),
+                           ("Carta a Diogneto", "AUTORIA_NAO_CONFIRMADA"),
+                           ("Teófilo de Antioquia", "AUTORIA_NAO_CONFIRMADA")):
+            with self.subTest(name=name):
+                result = self.verify(name, quote, hits)
+                self.assertEqual(result.status_code, code)
+                self.assertEqual(result.author, "Taciano, o Sírio")
+                self.assertEqual(result.reference.pdf_page, 47)
+
+    def test_title_is_not_an_author_even_without_a_pdf_outline(self):
+        quote = "O homem aprende a conhecer as coisas da fé."
+        for title in ("Carta a Diogneto", "Confissões", "Contra as Heresias", "Carta a Policarpo"):
+            with self.subTest(title=title):
+                r = self.verify(title, quote, self.source(title, quote))
+                self.assertEqual(r.status_code, "AUTORIA_NAO_CONFIRMADA")
+                self.assertIsNone(r.author)
+        self.assert_unsupported(self.verify("Confissões", quote, self.source(AUGUSTINE, quote)))
+
+    def test_person_mentioned_in_single_author_chapter_does_not_take_ownership(self):
+        book = Book(author=AUGUSTINE, canonical_author=AUGUSTINE, is_primary_source=True)
+        author, primary = vf._provenance(book, Chunk(chunk_author=AUGUSTINE), "Texto", 0, ("Clemente Romano",))
+        self.assertTrue(primary)
+        self.assertTrue(vf._author_name_matches(AUGUSTINE, author))
 
     def test_incidental_overlap_does_not_claim_a_contradiction(self):
         for quote, source in [

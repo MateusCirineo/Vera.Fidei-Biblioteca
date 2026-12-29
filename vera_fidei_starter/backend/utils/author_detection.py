@@ -715,8 +715,8 @@ CANONICAL_TITLES: dict[str, str] = {
 # ortográficas, grafias populares) ou o título de uma obra conhecida — e o sistema
 # mapeia para o nome canônico presente em PATRISTIC_AUTHORS.
 
-AUTHOR_ALIASES: dict[str, str] = {
-    # Inácio de Antioquia — formas alternativas e títulos das cartas
+PERSON_ALIASES: dict[str, str] = {
+    # Inácio de Antioquia
     "inacio de antioquia":          "Santo Inácio de Antioquia",
     "inácio de antioquia":          "Santo Inácio de Antioquia",
     "santo inacio de antioquia":    "Santo Inácio de Antioquia",
@@ -729,25 +729,6 @@ AUTHOR_ALIASES: dict[str, str] = {
     "ignacio":                      "Santo Inácio de Antioquia",
     "ignácio":                      "Santo Inácio de Antioquia",
     "inacio":                       "Santo Inácio de Antioquia",
-    "inácio aos efésios":           "Santo Inácio de Antioquia",
-    "inacio aos efesios":           "Santo Inácio de Antioquia",
-    "carta aos efésios":            "Santo Inácio de Antioquia",
-    "carta aos efesios":            "Santo Inácio de Antioquia",
-    "inácio aos romanos":           "Santo Inácio de Antioquia",
-    "inácio aos magnésios":         "Santo Inácio de Antioquia",
-    "inacio aos magnesios":         "Santo Inácio de Antioquia",
-    "inácio aos tralianos":         "Santo Inácio de Antioquia",
-    "inacio aos tralianos":         "Santo Inácio de Antioquia",
-    "inácio aos filadelfienses":    "Santo Inácio de Antioquia",
-    "inacio aos filadelfienses":    "Santo Inácio de Antioquia",
-    "inácio aos esmirnenses":       "Santo Inácio de Antioquia",
-    "inacio aos esmirnenses":       "Santo Inácio de Antioquia",
-    "inácio aos esmirniotas":       "Santo Inácio de Antioquia",
-    "inacio aos esmirniotas":       "Santo Inácio de Antioquia",
-    "carta aos filadelfienses":     "Santo Inácio de Antioquia",
-    "carta aos esmirniotas":        "Santo Inácio de Antioquia",
-    "carta aos esmirnenses":        "Santo Inácio de Antioquia",
-    "carta a policarpo":            "Santo Inácio de Antioquia",
     # Ireneu de Lião — variantes ortográficas
     "ireneu de liao":               "Santo Ireneu de Lião",
     "ireneu de lião":               "Santo Ireneu de Lião",
@@ -755,24 +736,13 @@ AUTHOR_ALIASES: dict[str, str] = {
     "irineu de lião":               "Santo Ireneu de Lião",
     "ireneu":                       "Santo Ireneu de Lião",
     "irineu":                       "Santo Ireneu de Lião",
-    "contra as heresias":           "Santo Ireneu de Lião",
-    "adversus haereses":            "Santo Ireneu de Lião",
     # Policarpo de Esmirna
     "policarpo de esmirna":         "São Policarpo de Esmirna",
     "policarpo":                    "São Policarpo de Esmirna",
-    "carta aos filipenses":         "São Policarpo de Esmirna",
-    "martírio de policarpo":        "São Policarpo de Esmirna",
     # Clemente Romano
     "clemente romano":              "São Clemente de Roma",
     "clemente de roma":             "São Clemente de Roma",
-    "primeira carta de clemente":   "São Clemente de Roma",
-    "carta aos coríntios":          "São Clemente de Roma",
-    # Hermas
-    "pastor de hermas":             "Hermas",
-    "o pastor de hermas":           "Hermas",
-    "o pastor":                     "Hermas",
     # Barnabé
-    "carta de barnabé":             "São Barnabé",
     "barnabé":                      "São Barnabé",
     "barnabe":                      "São Barnabé",
     # Papias
@@ -801,6 +771,51 @@ AUTHOR_ALIASES: dict[str, str] = {
     "agostinho":                        "Santo Agostinho de Hipona",
     "santo agostinho":                  "Santo Agostinho de Hipona",
     "agostinho de hipona":              "Santo Agostinho de Hipona",
+    # Ambrósio de Milão
+    "ambrosio de milao":                "São Ambrósio de Milão",
+    "sao ambrosio":                     "São Ambrósio de Milão",
+    "santo ambrosio":                   "São Ambrósio de Milão",
+    "ambrosio":                         "São Ambrósio de Milão",
+    # Leão Magno
+    "leao magno":                       "São Leão Magno",
+    "sao leao magno":                   "São Leão Magno",
+    "leao i":                           "São Leão Magno",
+    # João Crisóstomo
+    "crisostomo":                       "São João Crisóstomo",
+    "joao crisostomo":                  "São João Crisóstomo",
+}
+
+# Títulos ajudam a buscar obras, mas não identificam uma pessoa no campo de autoria.
+WORK_AUTHOR_ALIASES: dict[str, str] = {
+    "inácio aos efésios":           "Santo Inácio de Antioquia",
+    "inacio aos efesios":           "Santo Inácio de Antioquia",
+    "carta aos efésios":            "Santo Inácio de Antioquia",
+    "carta aos efesios":            "Santo Inácio de Antioquia",
+    "inácio aos romanos":           "Santo Inácio de Antioquia",
+    "inácio aos magnésios":         "Santo Inácio de Antioquia",
+    "inacio aos magnesios":         "Santo Inácio de Antioquia",
+    "inácio aos tralianos":         "Santo Inácio de Antioquia",
+    "inacio aos tralianos":         "Santo Inácio de Antioquia",
+    "inácio aos filadelfienses":    "Santo Inácio de Antioquia",
+    "inacio aos filadelfienses":    "Santo Inácio de Antioquia",
+    "inácio aos esmirnenses":       "Santo Inácio de Antioquia",
+    "inacio aos esmirnenses":       "Santo Inácio de Antioquia",
+    "inácio aos esmirniotas":       "Santo Inácio de Antioquia",
+    "inacio aos esmirniotas":       "Santo Inácio de Antioquia",
+    "carta aos filadelfienses":     "Santo Inácio de Antioquia",
+    "carta aos esmirniotas":        "Santo Inácio de Antioquia",
+    "carta aos esmirnenses":        "Santo Inácio de Antioquia",
+    "carta a policarpo":            "Santo Inácio de Antioquia",
+    "contra as heresias":           "Santo Ireneu de Lião",
+    "adversus haereses":            "Santo Ireneu de Lião",
+    "carta aos filipenses":         "São Policarpo de Esmirna",
+    "martírio de policarpo":        "São Policarpo de Esmirna",
+    "primeira carta de clemente":   "São Clemente de Roma",
+    "carta aos coríntios":          "São Clemente de Roma",
+    "pastor de hermas":             "Hermas",
+    "o pastor de hermas":           "Hermas",
+    "o pastor":                     "Hermas",
+    "carta de barnabé":             "São Barnabé",
     "a trindade":                       "Santo Agostinho de Hipona",
     "de trinitate":                     "Santo Agostinho de Hipona",
     "o livre arbitrio":                 "Santo Agostinho de Hipona",
@@ -812,24 +827,14 @@ AUTHOR_ALIASES: dict[str, str] = {
     "soliloquios":                      "Santo Agostinho de Hipona",
     "a vida feliz":                     "Santo Agostinho de Hipona",
     "de beata vita":                    "Santo Agostinho de Hipona",
-    # Ambrósio de Milão
-    "ambrosio de milao":                "São Ambrósio de Milão",
-    "sao ambrosio":                     "São Ambrósio de Milão",
-    "santo ambrosio":                   "São Ambrósio de Milão",
-    "ambrosio":                         "São Ambrósio de Milão",
     "sobre os sacramentos":             "São Ambrósio de Milão",
     "sobre os misterios":               "São Ambrósio de Milão",
     "sobre a penitencia":               "São Ambrósio de Milão",
     "explicacao dos simbolos":          "São Ambrósio de Milão",
-    # Leão Magno
-    "leao magno":                       "São Leão Magno",
-    "sao leao magno":                   "São Leão Magno",
-    "leao i":                           "São Leão Magno",
     "sermoes de leao magno":            "São Leão Magno",
-    # João Crisóstomo
-    "crisostomo":                       "São João Crisóstomo",
-    "joao crisostomo":                  "São João Crisóstomo",
 }
+
+AUTHOR_ALIASES = {**PERSON_ALIASES, **WORK_AUTHOR_ALIASES}
 
 
 # ─── Documentos oficiais da Igreja Católica ──────────────────────────────────
