@@ -141,6 +141,26 @@ def _author_scope(db, requested: str) -> list[int]:
             and not _EDITORIAL_HEADING.match(_normalize_for_search(section or ""))]
 
 
+_NAME = r"[A-ZÀ-ÖØ-Þ][^\W\d_]+(?:\s+(?:(?:de|da|do|dos|das)\s+)?[A-ZÀ-ÖØ-Þ][^\W\d_]+){0,4}"
+_CREDIT = re.compile(
+    rf"(?:\b(?i:diz|escreve|escreveu|disse|afirma|afirmou|segundo)\s+({_NAME})"
+    rf"|\b({_NAME})\s+(?i:diz|disse|escreveu|escreve|afirma|afirmou))"
+    r'\s*(?::\s*["“«‘]?|,?\s*["“«‘])\s*$'
+)
+
+
+def _credit(text: str, start: int) -> str | None:
+    """Only a named speech clause immediately introducing these words counts."""
+    lead = text[max(0, start - 160):start]
+    match = _CREDIT.search(lead)
+    if not match:
+        return None
+    name = " ".join((match[1] or match[2]).split())
+    if _is_work(name) or _collective(name):
+        return None
+    return name
+
+
 def _provenance(book, chunk, text: str, start: int, toc: tuple[str, ...] = ()) -> tuple[str | None, bool]:
     """Identify who owns this passage. A name mentioned in prose is not an attribution."""
     headings = toc or (chunk.chapter_or_section or "",)
@@ -159,7 +179,9 @@ def _provenance(book, chunk, text: str, start: int, toc: tuple[str, ...] = ()) -
     if re.search(r"\b(?:doutrina|opiniao|tese|escola)\b.{0,160}\b"
                  r"(?:dizendo|afirmando|defendendo|sustentando) que$", lead):
         editorial = True
-    if re.search(r"\b(?:adagio(?: teologico)?|segundo o autor|como (?:diz|escreve) \w+(?: \w+){0,3})$", lead):
+    if re.search(r"\b(?:adagio(?: teologico)?|segundo o autor)$", lead):
+        editorial = True
+    if not _credit(text, start) and re.search(r"\bcomo (?:diz|escreve) \w+(?: \w+){0,3}$", lead):
         editorial = True
     # A quoted sentence in an editor's account of another author's position
     # is secondary evidence even when the edition bears that author's name.
@@ -535,6 +557,7 @@ class _Evidence:
     similarity: float
     anchor: float
     confirmed_page: bool
+    credit: str | None = None
 
     @property
     def excerpt(self):
@@ -554,7 +577,7 @@ class _Evidence:
             priority = 2
         else:
             priority = 1 if self.fidelity == "imprecisa" else 0
-        return priority, self.confirmed_page, self.anchor, self.similarity, self.score, -self.chunk.id
+        return priority, bool(self.credit), self.confirmed_page, self.anchor, self.similarity, self.score, -self.chunk.id
 
 
 def _locate(source_file, query: str, excerpt: str, page: int | None, allow_scan: bool = False, *, accept=None):
@@ -869,6 +892,9 @@ class VerificationService:
         if accept and not accept(text, span):
             return None
         author, primary = _provenance(book, chunk, text, span[0], toc)
+        credit = _credit(text, span[0]) if primary else None
+        if credit:
+            primary = False
         author_match = _author_name_matches(payload.attributed_to, author)
         if known == "changed_quantity":
             if not primary or not author_match:
@@ -881,17 +907,21 @@ class VerificationService:
             chunk, book, source_file, text, span, page, toc, exact, conflict,
             translation, fidelity, author, primary, author_match, score,
             known,
-            similarity, anchor, bool(located),
+            similarity, anchor, bool(located), credit,
         )
 
     def _review_author(self, payload, language, result):
         requested = payload.attributed_to
-        if (result.status_code != "AUTORIA_NAO_CONFIRMADA" or not result.author
-                or _is_work(requested) or _collective(requested)):
+        secondary = result.status_code in {"CITADA_EM_TEXTO_SECUNDARIO", "CITADA_POR_OUTRO_AUTOR"}
+        if not secondary and (result.status_code != "AUTORIA_NAO_CONFIRMADA" or not result.author):
+            return result
+        if _is_work(requested) or _collective(requested):
             return result
         with SessionLocal() as db:
             ids = _author_scope(db, requested)
         if not ids:
+            if secondary:
+                return result
             return result.model_copy(update={
                 "status_code": "ATRIBUICAO_NAO_VERIFICAVEL", "label": "Atribuição não verificável",
                 "explanation": "O trecho aparece em obra de outro autor. Não identifiquei texto primário "
@@ -902,6 +932,8 @@ class VerificationService:
             scoped = self._evaluate(payload, language, {h.chunk_id: h.score for h in hits}, {})
             if scoped.status_code in {"CONFIRMADA_EXATA", "TRADUCAO_FIEL", "PARAFRASE_PLAUSIVEL"}:
                 return scoped
+        if secondary:
+            return result
         if not covered:
             return result.model_copy(update={
                 "explanation": "O trecho foi localizado em outra obra. A cobertura do índice para o autor "
@@ -1004,13 +1036,18 @@ class VerificationService:
         elif result.code == "NAO_ENCONTRADA":
             return _not_found()
         elif not hit.primary or not hit.author_match:
-            result = ClassificationResult("AUTORIA_NAO_CONFIRMADA", "Autoria não confirmada", "Baixa")
-            explanation = (
-                "A passagem aparece em material de apoio, nota ou relato de uma posição de terceiro. "
-                "Essa ocorrência não comprova quem escreveu a frase."
-                if not hit.primary else
-                "Localizei o trecho, mas a referência disponível não permite confirmar a autoria solicitada."
-            )
+            if hit.credit and hit.author and _author_name_matches(payload.attributed_to, hit.credit):
+                result = ClassificationResult("CITADA_POR_OUTRO_AUTOR", "Citada por outro autor", "Baixa")
+                explanation = (f"{hit.author} atribui essas palavras a {hit.credit}. "
+                               "A passagem documenta a citação indireta. A obra original não foi confirmada.")
+            elif not hit.primary:
+                result = ClassificationResult("CITADA_EM_TEXTO_SECUNDARIO", "Citada em texto secundário", "Baixa")
+                explanation = (f"{hit.author or 'A obra consultada'} atribui essas palavras a {hit.credit}. "
+                               if hit.credit else "O trecho aparece em material de apoio, nota ou relato de terceiro. ")
+                explanation += "Essa ocorrência não comprova a autoria solicitada."
+            else:
+                result = ClassificationResult("AUTORIA_NAO_CONFIRMADA", "Autoria não confirmada", "Baixa")
+                explanation = "A referência disponível não permite confirmar a autoria solicitada."
             variant = ("A redação encontrada é uma variante. A fonte não confirma a autoria solicitada."
                        if hit.known else "A localização do texto e a identificação do autor são verificações distintas.")
         elif hit.known == "inversion":

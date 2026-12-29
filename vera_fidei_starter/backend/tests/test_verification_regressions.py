@@ -142,6 +142,40 @@ class VerificationRegressions(TestCase):
         self.assertEqual(result.status_code, "CONFIRMADA_EXATA")
         self.assertEqual(result.author, IGNATIUS)
 
+    def test_explicit_credit_is_neither_primary_evidence_nor_the_hosts_own_words(self):
+        quote = "Gargalhada inextinguível se levantou entre os deuses afortunados"
+        host = "Taciano, o Sírio"
+        hits = self.source(host, page_text(APOLOGISTS, 46), page=46, pdf=APOLOGISTS)
+        for requested, expected in [("Homero", "CITADA_POR_OUTRO_AUTOR"),
+                                    (host, "CITADA_EM_TEXTO_SECUNDARIO"),
+                                    ("Platão", "CITADA_EM_TEXTO_SECUNDARIO")]:
+            with self.subTest(requested=requested):
+                result = self.verify(requested, quote, hits)
+                self.assertEqual(result.status_code, expected)
+                self.assertIn("Homero", result.explanation)
+                self.assertIn("Taciano", result.explanation)
+                self.assertFalse(result.reference.is_primary_source)
+                self.assertIsNone(result.author)
+                self.assertEqual(result.reference.pdf_page, 46)
+
+    def test_named_credit_requires_a_reporting_clause_tied_to_this_passage(self):
+        for lead in ["Paulo escreveu: “", "como diz São Paulo: ", "segundo Paulo, “"]:
+            with self.subTest(lead=lead):
+                hits = self.source(CYPRIAN, lead + GRACE + "”.")
+                self.assertEqual(self.verify("Paulo", GRACE, hits).status_code, "CITADA_POR_OUTRO_AUTOR")
+        for lead in ["Paulo escreveu sobre o tema. ", "A controvérsia com Paulo. ", "Paulo disse nada. "]:
+            with self.subTest(lead=lead):
+                hits = self.source(CYPRIAN, lead + GRACE)
+                self.assertEqual(self.verify(CYPRIAN, GRACE, hits).status_code, "CONFIRMADA_EXATA")
+
+    def test_secondary_match_yields_to_a_primary_copy_in_the_authors_scope(self):
+        notes = self.source(CYPRIAN, "Como diz Agostinho: “" + GRACE + "”.")
+        own = self.source(AUGUSTINE, GRACE)
+        self.service.text_search.search_in_chunks.return_value = (own, True)
+        result = self.verify(AUGUSTINE, GRACE, notes)
+        self.assertEqual(result.status_code, "CONFIRMADA_EXATA")
+        self.assertTrue(result.reference.is_primary_source)
+
     def test_notes_and_reported_speech_are_not_primary_evidence(self):
         for heading, source, quote in [
             ("Notas", "A máxima: Ama e faze o que queres.", "Ama e faze o que queres"),
@@ -160,7 +194,7 @@ class VerificationRegressions(TestCase):
                     db.get(Chunk, hits[0].chunk_id).chapter_or_section = heading
                     db.commit()
                 result = self.verify(AUGUSTINE, quote, hits)
-                self.assertEqual(result.status_code, "AUTORIA_NAO_CONFIRMADA")
+                self.assertEqual(result.status_code, "CITADA_EM_TEXTO_SECUNDARIO")
                 self.assertFalse(result.reference.is_primary_source)
                 self.assertIsNone(result.author)
         quote = "O bem é digno de ser amado"
@@ -329,7 +363,7 @@ class VerificationRegressions(TestCase):
         query = "Ama e faz o que quiseres"
         self.service.text_search.search.side_effect = [unrelated, note]
         result = self.verify(AUGUSTINE, query, unrelated)
-        self.assertEqual(result.status_code, "AUTORIA_NAO_CONFIRMADA")
+        self.assertEqual(result.status_code, "CITADA_EM_TEXTO_SECUNDARIO")
         self.assertEqual(self.service.text_search.search.call_args.args[0], "ama e faze o que quiseres")
         self.service.semantic_search.search.assert_not_called()
 
@@ -371,7 +405,7 @@ class VerificationRegressions(TestCase):
             hits = self.source(AUGUSTINE, printed + ".")
             note = self.source(AUGUSTINE, f"59 Expressão semelhante à mais conhecida: “{printed}”.")
             result = self.verify(AUGUSTINE, quote, note)
-            self.assertEqual(result.status_code, "AUTORIA_NAO_CONFIRMADA")
+            self.assertEqual(result.status_code, "CITADA_EM_TEXTO_SECUNDARIO")
             self.assertEqual(result.matched_excerpt, printed)
             self.assertFalse(result.reference.is_primary_source)
             primary = self.verify(AUGUSTINE, quote, note + hits)
@@ -585,7 +619,7 @@ class VerificationRegressions(TestCase):
     def test_author_mentioned_in_third_person_in_an_edition_comment(self):
         text = 'TESES CARACTERÍSTICAS DE UM AUTOR. Para Santo Tomás, a razão é esta. “' + GRACE + '”.'
         result = self.verify(THOMAS, GRACE, self.source(THOMAS, text))
-        self.assertEqual(result.status_code, "AUTORIA_NAO_CONFIRMADA")
+        self.assertEqual(result.status_code, "CITADA_EM_TEXTO_SECUNDARIO")
         self.assertFalse(result.reference.is_primary_source)
         self.assertIsNone(result.author)
 

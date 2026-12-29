@@ -277,7 +277,10 @@ function HistoryEntryCard({
         </p>
       )}
 
-      {entry.matched_excerpt && (entry.status_code === 'TEXTO_DIVERGENTE' || entry.status_code === 'AUTORIA_NAO_CONFIRMADA') && (
+      {entry.matched_excerpt && [
+        'TEXTO_DIVERGENTE', 'AUTORIA_NAO_CONFIRMADA', 'CITADA_EM_TEXTO_SECUNDARIO',
+        'CITADA_POR_OUTRO_AUTOR', 'ATRIBUICAO_NAO_VERIFICAVEL', 'ATRIBUICAO_DUVIDOSA',
+      ].includes(entry.status_code) && (
         <details className="mt-2 text-xs text-texto-secundario">
           <summary className="cursor-pointer">Trecho da fonte</summary>
           <blockquote className="mt-2 border-l-2 border-dourado pl-3 leading-relaxed">{entry.matched_excerpt}</blockquote>

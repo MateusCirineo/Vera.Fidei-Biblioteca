@@ -19,6 +19,21 @@ const config: Record<
     text: 'text-amber-300',
     label: 'Autoria não confirmada',
   },
+  CITADA_EM_TEXTO_SECUNDARIO: {
+    bg: 'bg-amber-900/40',
+    text: 'text-amber-300',
+    label: 'Citada em texto secundário',
+  },
+  CITADA_POR_OUTRO_AUTOR: {
+    bg: 'bg-amber-900/40',
+    text: 'text-amber-300',
+    label: 'Citada por outro autor',
+  },
+  ATRIBUICAO_NAO_VERIFICAVEL: {
+    bg: 'bg-amber-900/40',
+    text: 'text-amber-300',
+    label: 'Atribuição não verificável',
+  },
   CORRESPONDENCIA_FORTE: {
     bg: 'bg-blue-900/40',
     text: 'text-blue-300',
