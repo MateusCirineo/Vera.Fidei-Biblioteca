@@ -5,6 +5,18 @@ import pytest
 from search.text_search import AcervoSearchUnavailable, TextSearchClient
 
 
+def test_near_phrase_pass_requires_ordered_terms_without_rewriting_query():
+    client = object.__new__(TextSearchClient)
+    client.es = Mock()
+    client.es.search.return_value = {"hits": {"hits": []}}
+    client.search("genitum factum", attributed_to="Inácio", phrase_only=True)
+    body = client.es.search.call_args.kwargs["body"]["query"]["bool"]
+    clause = body["must"][0]["multi_match"]
+    assert clause["query"] == "genitum factum"
+    assert clause["type"] == "phrase" and clause["slop"] == 1
+    assert body["should"] == [{"match": {"author": "Inácio"}}]
+
+
 def test_extended_protocol_preserves_all_72_and_adds_distinct_controls():
     from scripts.check_citations import QUERIES
     from scripts.check_citations_61 import additions

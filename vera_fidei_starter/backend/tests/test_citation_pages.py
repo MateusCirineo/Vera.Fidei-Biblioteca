@@ -22,6 +22,17 @@ def evidence(passage):
     return " ".join(passage.text[slice(*passage.span)].split())
 
 
+def test_new_language_section_supersedes_an_older_outline_entry(tmp_path):
+    path = make_pdf(tmp_path / "bilingual.pdf", [
+        "Fim da tradução.", "Texto Grego do Didaquê\nInício do original.",
+        "Continuação do original.", "Nova divisão.",
+    ], [[1, "Capítulo XVI", 1], [1, "Anexo", 4]])
+    for n, query in [(2, "Início do original"), (3, "Continuação do original")]:
+        hit = locate_passage(path, query, "", n)
+        assert hit.toc == ("Texto Grego do Didaquê",)
+    assert locate_passage(path, "Nova divisão", "", 4).toc == ("Anexo",)
+
+
 def test_selects_the_query_ahead_of_a_closer_variant_and_records_its_section(tmp_path):
     quote = "Voltarei daqui a 13 dias"
     path = make_pdf(

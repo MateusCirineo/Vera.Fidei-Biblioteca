@@ -372,6 +372,7 @@ class TextSearchClient:
     def search(
         self, query: str, attributed_to: str = "", limit: int = 5,
         query_language: str = "unknown", *, raise_on_error: bool = False,
+        phrase_only: bool = False,
     ) -> list[TextSearchHit]:
         if not query.strip():
             return []
@@ -388,10 +389,13 @@ class TextSearchClient:
         else:
             fields = ["text^1.2", "translation_text^1.2"]
 
+        match = {"query": query, "fields": fields}
+        if phrase_only:
+            match.update(type="phrase", slop=1)
         body = {
             "query": {
                 "bool": {
-                    "must": [{"multi_match": {"query": query, "fields": fields}}],
+                    "must": [{"multi_match": match}],
                     "should": ([{"match": {"author": attributed_to}}] if attributed_to else []),
                 }
             },

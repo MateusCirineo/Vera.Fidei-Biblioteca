@@ -113,7 +113,7 @@ def _collective(name: str | None) -> bool:
         "padres apostolicos", "padres apologistas", "varios", "varios autores",
         "varios padres latinos", "varios padres gregos", "varios padres orientais",
         "padres latinos", "padres gregos", "padres orientais",
-        "vvaa", "vv aa", "coletanea", "anonimo", "desconhecido",
+        "vvaa", "vv aa", "coletanea", "anonimo", "desconhecido", "autor desconhecido",
     }
 
 
@@ -965,10 +965,10 @@ class VerificationService:
     def verify(self, payload: VerifyCitationRequest) -> VerifyCitationResponse:
         language = _detect_language(payload.quote, hint=payload.language)
 
-        def lexical(phrase):
+        def lexical(phrase, *, phrase_only=False):
             return {hit.chunk_id: hit.score for hit in self.text_search.search(
                 phrase, attributed_to=payload.attributed_to, limit=5,
-                query_language=language, raise_on_error=True,
+                query_language=language, raise_on_error=True, phrase_only=phrase_only,
             )}
 
         def semantic():
@@ -997,6 +997,16 @@ class VerificationService:
                             if _normalize_for_search(h, keep_numbers=True) != original]
             for hint in alternatives[:2]:
                 extra = {i: score for i, score in lexical(hint).items() if i not in seen}
+                if extra:
+                    seen.update(extra)
+                    result = self._evaluate(payload, language, extra, {})
+                    if result.status_code != "NAO_ENCONTRADA":
+                        return self._review_author(payload, language, result)
+            # A short quotation embedded in a long page can rank below five
+            # unrelated word matches. Proximity nominates candidates only.
+            if 2 <= len(original.split()) <= 64:
+                nearby = lexical(payload.quote, phrase_only=True)
+                extra = {i: score for i, score in nearby.items() if i not in seen}
                 if extra:
                     seen.update(extra)
                     result = self._evaluate(payload, language, extra, {})

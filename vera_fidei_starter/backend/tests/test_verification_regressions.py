@@ -382,7 +382,7 @@ class VerificationRegressions(TestCase):
 
     def test_patrology_collection_does_not_identify_an_individual_author(self):
         original = "Habere jam non potest Deum patrem, qui Ecclesiam non habet matrem."
-        for author in ("Varios Padres Latinos", "Vários Padres Gregos"):
+        for author in ("Varios Padres Latinos", "Vários Padres Gregos", "Autor desconhecido"):
             with self.subTest(author=author):
                 hits = self.source(author, original, page=256)
                 result = self.verify(CYPRIAN, original, hits)
@@ -400,6 +400,17 @@ class VerificationRegressions(TestCase):
         changed = self.verify("Didaqué", quote.replace("dois", "três"), hits)
         self.assertEqual(changed.status_code, "TEXTO_DIVERGENTE")
         self.assertIn("dois caminhos", changed.matched_excerpt)
+
+    def test_phrase_retry_respects_negation_and_editorial_provenance(self):
+        other = self.source(IGNATIUS, "Caminho de paz.")
+        intro = self.source(IGNATIUS, "O credo diz genitum non factum, gerado não criado.", primary=False)
+        for quote, expected in [("genitum non factum", "CITADA_EM_TEXTO_SECUNDARIO"),
+                                ("genitum factum", "TEXTO_DIVERGENTE")]:
+            self.service.text_search.search.side_effect = [other, intro]
+            result = self.verify(IGNATIUS, quote, other)
+            self.assertEqual(result.status_code, expected)
+            self.assertIsNone(result.author)
+            self.assertTrue(self.service.text_search.search.call_args.kwargs["phrase_only"])
 
     def test_negative_preserved_in_translation_and_in_original_portuguese(self):
         for translated in (False, True):

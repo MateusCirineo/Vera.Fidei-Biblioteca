@@ -25,6 +25,7 @@ class LocatedPassage:
 
 _RADIUS = 3
 _BATCH = 24
+_LANGUAGE_TITLE = re.compile(r"texto (?:grego|latino|hebraico|siriaco)(?: (?:de|do|da|dos|das) .{1,65})?", re.I)
 _EDITORIAL = re.compile(
     r"(?:introducao|apresentacao|prefacio|prologo do editor|teses caracteristicas de .+|nota (?:do|da) "
     r"(?:editor[a]?|tradutor[a]?)|notas(?: explicativas| finais)?|bibliografia)(?: geral)?"
@@ -57,12 +58,20 @@ def _window(path: str, mtime_ns: int, size: int, first: int, last: int):
 
 def _section(toc, pages: dict[int, str], page: int) -> tuple[str, ...]:
     stack = []
+    last_heading = 0
     for depth, title, number in toc:
         if not 1 <= number <= page:
             continue
+        last_heading = max(last_heading, number)
         while stack and stack[-1][0] >= depth:
             stack.pop()
         stack.append((depth, title))
+    # An unbookmarked original can follow the translation's last chapter.
+    # Use the printed title only when it starts after the latest bookmark.
+    for n in range(page, max(last_heading, page - _RADIUS - 1), -1):
+        title = pages.get(n, "").lstrip().partition("\n")[0].strip()
+        if title and not title.endswith((".", "?", "!")) and _LANGUAGE_TITLE.fullmatch(normalize(title)):
+            return (title,)
     if stack:
         return tuple(title for _, title in stack)
 
