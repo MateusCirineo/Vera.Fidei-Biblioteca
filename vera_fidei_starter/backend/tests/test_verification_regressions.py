@@ -1,0 +1,250 @@
+"""Exercise the citation service with controlled search hits and real source text."""
+
+from pathlib import Path
+from unittest import TestCase
+from unittest.mock import Mock, patch
+
+import pymupdf
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from core.config import settings
+from models.database import Base, Book, BookFile, Chunk, Translation
+from schemas.citation import VerifyCitationRequest
+from search.text_search import TextSearchHit
+from services import verification_service as vf
+
+
+PDFS = Path(__file__).resolve().parents[1] / "pdfs"
+APOSTOLIC_FATHERS = next(PDFS.glob("9_*Vol._1*.pdf"))
+AGAINST_HERESIES = next(PDFS.glob("8_*Vol._4*.pdf"))
+IRENAEUS = "Santo Irineu de Lião"
+IGNATIUS = "Santo Inácio de Antioquia"
+CYPRIAN = "São Cipriano de Cartago"
+AUGUSTINE = "Santo Agostinho"
+THOMAS = "Santo Tomás de Aquino"
+GRACE = "A graça não destrói a natureza, mas a aperfeiçoa"
+WHEAT = "Sou trigo de Deus, e serei moído pelos dentes das feras"
+CHURCH = "Não pode ter Deus por Pai quem não tem a Igreja por Mãe"
+POSITIVE = {
+    "CONFIRMADA_EXATA", "TRADUCAO_FIEL", "CORRESPONDENCIA_FORTE", "PARAFRASE_PLAUSIVEL",
+}
+
+
+def page_text(pdf, number):
+    with pymupdf.open(pdf) as doc:
+        return " ".join(doc[number - 1].get_text().split())
+
+
+class VerificationRegressions(TestCase):
+    def setUp(self):
+        engine = create_engine("sqlite:///:memory:")
+        self.addCleanup(engine.dispose)
+        Base.metadata.create_all(engine)
+        self.session = sessionmaker(bind=engine)
+        self.enterContext(patch.object(vf, "SessionLocal", self.session))
+        self.enterContext(patch.object(settings, "llm_enabled", False))
+        self.enterContext(patch.object(vf, "_ENABLE_PDF_PAGE_SCAN", True))
+        # Never run startup migrations, create search indexes or seed demo data.
+        self.service = object.__new__(vf.VerificationService)
+        self.service.scorer = vf.CombinedScorer()
+        self.service.classifier = vf.DeterministicClassifier()
+        self.service.explainer = vf.ResultExplainer()
+        self.service.text_search = Mock()
+        self.service.semantic_search = Mock()
+        self.service.semantic_search.search.return_value = []
+
+    def source(self, author, *texts, page=1, pdf=None, primary=True, translation=None):
+        with self.session() as db:
+            book_author = "Padres Apostólicos" if pdf == APOSTOLIC_FATHERS else author
+            title = {APOSTOLIC_FATHERS: "Patrística Vol. 1 — Padres Apostólicos",
+                     AGAINST_HERESIES: "Contra as Heresias"}.get(pdf, "Obra")
+            book = Book(
+                title=title, author=book_author, canonical_author=book_author, collection="PT",
+                language="la" if translation else "pt", is_primary_source=primary,
+            )
+            db.add(book)
+            db.flush()
+            file_id = None
+            if pdf:
+                file = BookFile(book_id=book.id, original_filename=pdf.name, stored_path=str(pdf))
+                db.add(file)
+                db.flush()
+                file_id = file.id
+            hits = []
+            for index, text in enumerate(texts):
+                chunk = Chunk(
+                    book_id=book.id, book_file_id=file_id, text=text, source_fidelity="source_text",
+                    sequence_index=index, pdf_page=page + index, chunk_author=author,
+                )
+                db.add(chunk)
+                db.flush()
+                if translation:
+                    db.add(Translation(chunk_id=chunk.id, language="pt", text=translation))
+                hits.append(TextSearchHit(chunk_id=chunk.id, score=1.0, excerpt=text[:350]))
+            db.commit()
+            return hits
+
+    def verify(self, author, quote, hits):
+        self.service.text_search.search.return_value = hits
+        return self.service.verify(
+            VerifyCitationRequest(quote=quote, attributed_to=author, language="pt")
+        )
+
+    def assert_unsupported(self, result):
+        self.assertNotIn(result.status_code, POSITIVE, result.matched_excerpt)
+        self.assertNotEqual(result.confidence, "Alta")
+        if result.reference:
+            self.assertTrue(result.matched_excerpt)
+        if result.matched_excerpt:
+            self.assertIsNotNone(result.reference)
+
+    def test_literal_controls_and_altered_readings_of_the_same_passages(self):
+        cases = [
+            (AGAINST_HERESIES, 29, IRENAEUS,
+             "Doente durante 12 anos, foi curada pela vinda do Senhor, quando tocou a orla da veste",
+             "12 anos", "13 anos"),
+            (AGAINST_HERESIES, 193, IRENAEUS,
+             "imortal e poderoso ao ponto de conceder a imortalidade ao mortal e a eternidade ao temporário",
+             "imortal e poderoso", "Mortal e poderoso"),
+            (APOSTOLIC_FATHERS, 66, IGNATIUS,
+             "Não tenhais Jesus Cristo na boca, desejando, ao mesmo tempo, o mundo",
+             "Não tenhais", "Tenhais"),
+        ]
+        for pdf, page, author, quote, original, change in cases:
+            with self.subTest(change=change):
+                text = page_text(pdf, page)
+                self.assertIn(quote, text)
+                hits = self.source(author, text, page=page, pdf=pdf)
+                control = self.verify(author, quote, hits)
+                self.assertEqual(control.status_code, "CONFIRMADA_EXATA")
+                self.assertEqual(control.matched_excerpt.casefold(), quote.casefold())
+                self.assertEqual(control.reference.pdf_page, page)
+                self.assertTrue(control.reference.pdf_file_id)
+                altered = self.verify(author, quote.replace(original, change, 1), hits)
+                self.assert_unsupported(altered)
+                if altered.matched_excerpt:
+                    self.assertIn(original.casefold(), altered.matched_excerpt.casefold())
+
+    def test_negative_preserved_in_translation_and_in_original_portuguese(self):
+        for translated in (False, True):
+            with self.subTest(translated=translated):
+                if translated:
+                    hits = self.source(
+                        CYPRIAN, "Habere non potest Deum patrem qui ecclesiam non habet matrem.",
+                        translation=CHURCH + ".",
+                    )
+                else:
+                    hits = self.source(CYPRIAN, CHURCH + ".")
+                control = self.verify(CYPRIAN, CHURCH, hits)
+                expected = "TRADUCAO_FIEL" if translated else "CONFIRMADA_EXATA"
+                self.assertEqual(control.status_code, expected)
+                self.assertIsNotNone(control.reference)
+                if translated:
+                    self.assertIn(CHURCH, control.matched_translation)
+                altered = self.verify(CYPRIAN, CHURCH.replace("Não pode", "Pode"), hits)
+                self.assert_unsupported(altered)
+                self.assertNotEqual(altered.translation_fidelity, "fiel")
+
+    def test_editorial_introduction_does_not_certify_the_author_of_the_letter(self):
+        author = "São Clemente de Roma"
+        intro = page_text(APOSTOLIC_FATHERS, 12)
+        self.assertIn("INTRODUÇÃO", intro)
+        hits = self.source(author, intro, page=12, pdf=APOSTOLIC_FATHERS)
+        result = self.verify(author, "Não se trata de uma pergunta retórica", hits)
+        self.assert_unsupported(result)
+        self.assertTrue(result.matched_excerpt)
+        self.assertFalse(result.reference.is_primary_source)
+        self.assertEqual(result.reference.pdf_page, 12)
+
+    def test_numbered_sentence_in_the_letter_remains_exact(self):
+        author = "São Clemente de Roma"
+        quote = "Cristo está entre os humildes, e não entre aqueles que se sobrepõem ao seu rebanho"
+        text = page_text(APOSTOLIC_FATHERS, 25)
+        self.assertIn("1" + quote, text)
+        hits = self.source(author, text, page=25, pdf=APOSTOLIC_FATHERS)
+        result = self.verify(author, quote, hits)
+        self.assertEqual(result.status_code, "CONFIRMADA_EXATA")
+        self.assertEqual(result.matched_excerpt, quote)
+        self.assertTrue(result.reference.is_primary_source)
+        self.assertEqual(result.reference.pdf_page, 25)
+
+    def test_secondary_source_neither_confirms_nor_disproves_authorship(self):
+        for previous in ("Tratado sobre a graça.", "Em outro capítulo discutiremos Santo Tomás de Aquino."):
+            with self.subTest(previous=previous):
+                hits = self.source(AUGUSTINE, previous, GRACE, primary=False)
+                result = self.verify(THOMAS, GRACE, hits[1:])
+                self.assert_unsupported(result)
+                self.assertNotEqual(result.status_code, "ATRIBUICAO_DUVIDOSA")
+                self.assertIn(GRACE, result.matched_excerpt)
+                self.assertFalse(result.reference.is_primary_source)
+
+    def test_maxims_require_substantiation_in_the_actual_passage(self):
+        for quote, source in (
+            ("Ama e faz o que quiseres", "Concede-me o que me ordenas, e ordena o que quiseres."),
+            ("Ama e faz o que quiseres com o dinheiro dos outros", "Ama e faz o que quiseres."),
+            ("Podemos amar o que não conhecemos", "Ninguém pode amar algo totalmente desconhecido."),
+            (GRACE.replace("não ", ""), GRACE),
+        ):
+            with self.subTest(quote=quote):
+                author = THOMAS if source == GRACE else AUGUSTINE
+                self.assert_unsupported(self.verify(author, quote, self.source(author, source)))
+
+    def test_faithful_negative_maxim_is_still_confirmed(self):
+        quote = "Ninguém pode amar algo totalmente desconhecido"
+        hits = self.source(AUGUSTINE, quote + ".", page=187)
+        result = self.verify(AUGUSTINE, quote, hits)
+        self.assertEqual(result.status_code, "CONFIRMADA_EXATA")
+        self.assertEqual(result.matched_excerpt, quote)
+        self.assertEqual(result.reference.pdf_page, 187)
+
+    def test_excerpt_context_and_page_come_from_one_occurrence_even_for_a_neighbor_hit(self):
+        pages = [page_text(APOSTOLIC_FATHERS, n) for n in range(64, 68)]
+        before, found, after = pages[1].partition(WHEAT)
+        self.assertEqual(found, WHEAT)
+        hits = self.source(IGNATIUS, *pages, page=64, pdf=APOSTOLIC_FATHERS)
+        for index in (1, 2):
+            with self.subTest(hit_page=64 + index):
+                r = self.verify(IGNATIUS, WHEAT, [hits[index]])
+                self.assertEqual(r.status_code, "CONFIRMADA_EXATA")
+                self.assertEqual(r.reference.pdf_page, 65)
+                self.assertEqual(r.matched_excerpt, WHEAT)
+                self.assertNotIn(WHEAT, r.context_before or "")
+                self.assertTrue((r.context_before or "").strip().endswith(before.strip()[-30:]))
+                self.assertTrue((r.context_after or "").strip().startswith(after.strip()[:30]))
+
+    def test_neighbor_does_not_inherit_author_page_or_translation_of_search_hit(self):
+        quote = "O amor de Deus permanece para sempre"
+        hits = self.source(AUGUSTINE, "Consideremos a esperança.", quote, page=5)
+        with self.session() as db:
+            second = db.get(Chunk, hits[1].chunk_id)
+            second.chunk_author = CYPRIAN
+            db.add(Translation(chunk_id=hits[0].chunk_id, language="pt", text="Uma tradução alheia."))
+            db.commit()
+        result = self.verify(AUGUSTINE, quote, hits[:1])
+        self.assertEqual(result.status_code, "AUTORIA_NAO_CONFIRMADA")
+        self.assertEqual(result.reference.pdf_page, 6)
+        self.assertIsNone(result.matched_translation)
+        self.assertNotEqual(result.author, AUGUSTINE)
+        with self.session() as db:
+            db.get(Chunk, hits[1].chunk_id).source_fidelity = "unverified_ocr"
+            db.commit()
+        result = self.verify(CYPRIAN, quote, hits[:1])
+        self.assert_unsupported(result)
+
+    def test_search_outage_does_not_claim_absence_from_the_collection(self):
+        self.service.text_search = object.__new__(vf.TextSearchClient)
+        self.service.text_search.es = Mock()
+        self.service.text_search.es.search.side_effect = ConnectionError("offline")
+        result = self.service.verify(VerifyCitationRequest(quote=GRACE, attributed_to=THOMAS, language="pt"))
+        self.assertEqual(result.status_code, "BUSCA_INDISPONIVEL")
+
+    def test_missing_collection_and_omitted_author_keep_the_located_evidence(self):
+        hits = self.source(THOMAS, GRACE)
+        with self.session() as db:
+            db.get(Book, 1).collection = None
+            db.commit()
+        result = self.verify("Desconhecido", GRACE, hits)
+        self.assertEqual(result.status_code, "AUTORIA_NAO_CONFIRMADA")
+        self.assertEqual(result.matched_excerpt, GRACE)
+        self.assertFalse(result.reference.collection)

@@ -82,6 +82,8 @@ def verify_citation(
         )
 
     raw_result = service.verify(payload)
+    if raw_result.status_code == "BUSCA_INDISPONIVEL":
+        raise HTTPException(status_code=503, detail=raw_result.explanation)
     result = _gate_result_for_plan(raw_result, user.plan)
 
     try:

@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import logging
 
-from fastapi import APIRouter, Depends, Header
+from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, Field
 
 from core.api_key_auth import require_vf_api_key
@@ -31,6 +31,8 @@ def verificar_publica(
         attributed_to=payload.autor or "Desconhecido",
     )
     result = _service.verify(request)
+    if result.status_code == "BUSCA_INDISPONIVEL":
+        raise HTTPException(status_code=503, detail=result.explanation)
 
     try:
         ref_json = result.reference.model_dump_json() if result.reference else None

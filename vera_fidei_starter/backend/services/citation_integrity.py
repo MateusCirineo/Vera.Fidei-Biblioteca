@@ -1,0 +1,242 @@
+"""Compare a quotation with the actual words surrounding each occurrence."""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+from bisect import bisect_left
+from dataclasses import dataclass
+from functools import lru_cache
+
+
+Span = tuple[int, int]
+
+
+@dataclass(frozen=True)
+class Comparison:
+    """Half-open offsets into the unmodified source, never into normalized text."""
+
+    exact_span: Span | None = None
+    conflict: str | None = None
+    evidence_span: Span | None = None
+
+
+# Possible verse markers and folios interrupting coordinated participles are
+# layout hints in a PDF. Never discard such a number typed into the quotation.
+_HYPHEN = re.compile(r"(?<=[^\W\d_])[-\u00ad\u2010\u2011]\s*(?=[^\W\d_])")
+_NUMBER_HINT = re.compile(
+    r"\b\d{1,3}(?=[A-ZÁÀÂÃÉÊÍÓÔÕÚÇ])"
+    r"|(?P<prefix>\b\w+(?:ad|[ií]d)[oa]\s+e\s+)\d{2,4}(?=\s+\w+(?:ad|[ií]d)[oa]\b)"
+)
+_LAYOUT = re.compile(_HYPHEN.pattern + "|" + _NUMBER_HINT.pattern)
+_NUMBER_WORD = re.compile(r"(?<=\d)(?=[^\W\d_])")
+_SEPARATORS = re.compile(r"\W+")
+_SENTENCE = re.compile(r"[^.!?;:…]+")
+_NEGATION = frozenset(
+    "nao nunca nem jamais ninguem nada nenhum nenhuma non ne nemo nullus nihil "
+    "not never neither nobody nothing nadie aucun aucunement".split()
+)
+_CLITICS = frozenset("a o as os me te se nos vos lhe lhes".split())
+_AFTER_COPULA = frozenset("a o as os um uma de da do dos das em no na nos nas".split())
+_FUNCTION_WORDS = frozenset(
+    "a o as os e um uma de do da dos das que ao aos por para em no na com "
+    "the an of in to and et".split()
+)
+
+
+@lru_cache(maxsize=2048)
+def _fold(char: str) -> str:
+    if char.isascii():
+        return char
+    return "".join(c for c in unicodedata.normalize("NFD", char) if unicodedata.category(c) != "Mn")
+
+
+def normalize(text: str, *, keep_numbers: bool = False) -> str:
+    """Normalize case, accents, whitespace and layout without losing quantities."""
+    text = _HYPHEN.sub("", text) if keep_numbers else _LAYOUT.sub(r"\g<prefix>", text)
+    if not text.isascii():
+        text = "".join(map(_fold, text))
+    text = _SEPARATORS.sub(" ", text).strip().lower()
+    return _NUMBER_WORD.sub(" ", text) if keep_numbers else text
+
+
+def normalize_with_offsets(text: str, *, keep_numbers: bool = False) -> tuple[str, list[int]]:
+    """As normalize(), retaining the source index of every surviving character."""
+    ignored = {
+        i
+        for m in (_HYPHEN if keep_numbers else _LAYOUT).finditer(text)
+        for i in range(m.end("prefix") if m.lastgroup == "prefix" else m.start(), m.end())
+    }
+    chars, offsets = [], []
+    for index, original in enumerate(text):
+        if index in ignored:
+            continue
+        for char in _fold(original):
+            if keep_numbers and char.isalpha() and chars and chars[-1].isdecimal():
+                # Represent "1Cor" as "1 Cor" without dropping the book number.
+                chars.append(" ")
+                offsets.append(index)
+            if not (char.isalnum() or char == "_"):
+                if not chars or chars[-1] == " ":
+                    continue
+                char = " "
+            chars.append(char)
+            offsets.append(index)
+    if chars and chars[-1] == " ":
+        chars.pop()
+        offsets.pop()
+    # Lowercase as a whole to preserve contextual forms such as Greek final sigma.
+    return "".join(chars).lower(), offsets
+
+
+def _source_span(text: str, offsets: list[int], start: int, end: int) -> Span:
+    stop = offsets[end - 1] + 1
+    while stop < len(text) and unicodedata.category(text[stop]) == "Mn":
+        stop += 1
+    return offsets[start], stop
+
+
+def _negator(words: list[str], index: int) -> int | None:
+    """Attach a negation to its predicate, including 'não o diz' and 'não é um dom'."""
+    j = index - 1
+    if j > 0 and words[j] in _AFTER_COPULA and words[j - 1] == "e":
+        j -= 1
+    if j >= 0 and (words[j] == "e" or words[j] in _CLITICS):
+        j -= 1
+    return j if j >= 0 and words[j] in _NEGATION else None
+
+
+def _preceding_negation(source: str, normalized: str, offsets: list[int], start: int) -> int | None:
+    # The longest supported prefix contains three short words. Reject a match
+    # across punctuation, e.g. "Não! A paz..." is not "não a paz...".
+    previous = normalized[max(0, start - 48):start].split()
+    index = _negator(previous, len(previous))
+    if index is None:
+        return None
+    pos = start - len(" ".join(previous[index:])) - 1
+    if pos and normalized[pos - 1] != " ":
+        return None
+    if not re.search(r"[.!?,;:…]", source[offsets[pos]:offsets[start]]):
+        return pos
+    return None
+
+
+def _literal(query: str, text: str, normalized: str, offsets: list[int]) -> Comparison | None:
+    rejected = None
+    start = normalized.find(query)
+    while start >= 0:
+        end = start + len(query)
+        if (start and normalized[start - 1] != " ") or (end < len(normalized) and normalized[end] != " "):
+            if rejected is None:
+                left = normalized.rfind(" ", 0, start) + 1
+                right = normalized.find(" ", end)
+                span = _source_span(text, offsets, left, right if right != -1 else len(normalized))
+                cuts_number = (
+                    (left < start and query[0].isdecimal() and normalized[start - 1].isdecimal())
+                    or (end < len(normalized) and query[-1].isdecimal() and normalized[end].isdecimal())
+                )
+                rejected = Comparison(conflict="number" if cuts_number else "word_boundary", evidence_span=span)
+        else:
+            negator = _preceding_negation(text, normalized, offsets, start)
+            if negator is None:
+                span = _source_span(text, offsets, start, end)
+                return Comparison(exact_span=span, evidence_span=span)
+            span = _source_span(text, offsets, negator, end)
+            rejected = Comparison(conflict="negation", evidence_span=span)
+        # A rejected substring must not hide a later, independent valid occurrence.
+        start = normalized.find(query, start + 1)
+    return rejected
+
+
+def _polarities(words: list[str], common: set[str]) -> dict[str, set[bool]]:
+    result: dict[str, set[bool]] = {}
+    for i, word in enumerate(words):
+        if word in common:
+            result.setdefault(word, set()).add(_negator(words, i) is not None)
+    return result
+
+
+def _terms(words: list[str]) -> set[str]:
+    return {w for w in words if not w.isdecimal()} - _NEGATION - _FUNCTION_WORDS
+
+
+def _variant_conflict(query: list[str], sentence: list[str], common: set[str]) -> str | None:
+    # Compare quantities in the candidate passage, not a count from another
+    # sentence or an unrelated verse number preceding the first shared term.
+    positions = [i for i, w in enumerate(sentence) if w in common]
+    first, last = positions[0], positions[-1]
+    if query[0].isdecimal() and first:
+        first -= 1
+    if query[-1].isdecimal():
+        last += 1
+    q_numbers = [w for w in query if w.isdecimal()]
+    s_numbers = [w for w in sentence[first:last + 1] if w.isdecimal()]
+    if q_numbers != s_numbers:
+        return "number"
+    q_polarities = _polarities(query, common)
+    s_polarities = _polarities(sentence, common)
+    if any(q_polarities[w].isdisjoint(s_polarities[w]) for w in common):
+        return "negation"
+    # A reversed triple (actor, verb, object) remains suspect even when the
+    # sentences share an unchanged introduction or a long identical ending.
+    q_order = list(dict.fromkeys(w for w in query if w in common))
+    ranks = {word: index for index, word in enumerate(q_order)}
+    order = [ranks[w] for w in dict.fromkeys(sentence) if w in common]
+    if order == [1, 0]:
+        return "order"
+    highest = middle = -1
+    for rank in order:
+        if rank < middle:
+            return "order"
+        if rank < highest:
+            middle = max(middle, rank)
+        highest = max(highest, rank)
+    return None
+
+
+def compare(query: str, source: str) -> Comparison:
+    """Prefer a safe literal match. For variants compare the closest sentence.
+
+    Absence of a conflict never establishes that a paraphrase is supported.
+    The caller still has to evaluate similarity, provenance and authorship.
+    """
+    normalized_query = normalize(query, keep_numbers=True)
+    if not normalized_query or not source:
+        return Comparison()
+    normalized, offsets = normalize_with_offsets(source, keep_numbers=any(map(str.isdecimal, query)))
+    literal = _literal(normalized_query, source, normalized, offsets)
+    if literal:
+        return literal
+
+    words = normalized_query.split()
+    terms = _terms(words)
+    best_score = (0, 0)
+    best = Comparison()
+    for match in _SENTENCE.finditer(source):
+        start = bisect_left(offsets, match.start())
+        end = bisect_left(offsets, match.end())
+        sentence = normalized[start:end].split()
+        common = terms & _terms(sentence)
+        if not common or len(common) * 2 < len(terms):
+            continue
+        score = len(common), -abs(len(words) - len(sentence))
+        if score > best_score:
+            best_score = score
+            conflict = _variant_conflict(words, sentence, common)
+            left = match.end() - len(match[0].lstrip())
+            right = match.start() + len(match[0].rstrip())
+            best = Comparison(conflict=conflict, evidence_span=(left, right))
+    return best
+
+
+def exact_span(query: str, source: str) -> Span | None:
+    normalized_query = normalize(query, keep_numbers=True)
+    if not normalized_query or not source:
+        return None
+    normalized, offsets = normalize_with_offsets(source, keep_numbers=any(map(str.isdecimal, query)))
+    result = _literal(normalized_query, source, normalized, offsets)
+    return result.exact_span if result else None
+
+
+def integrity_conflict(query: str, source: str) -> str | None:
+    return compare(query, source).conflict

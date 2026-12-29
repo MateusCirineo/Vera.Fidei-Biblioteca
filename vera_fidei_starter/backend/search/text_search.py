@@ -369,7 +369,10 @@ class TextSearchClient:
                 # older/read-only ES index cannot accept the optional fields.
                 _log.warning("Could not add content-quality mapping: %s", exc)
 
-    def search(self, query: str, attributed_to: str = "", limit: int = 5, query_language: str = "unknown") -> list[TextSearchHit]:
+    def search(
+        self, query: str, attributed_to: str = "", limit: int = 5,
+        query_language: str = "unknown", *, raise_on_error: bool = False,
+    ) -> list[TextSearchHit]:
         if not query.strip():
             return []
 
@@ -397,7 +400,9 @@ class TextSearchClient:
 
         try:
             resp = self.es.search(index=ES_INDEX, body=body)
-        except Exception:
+        except Exception as exc:
+            if raise_on_error:
+                raise AcervoSearchUnavailable("Citation search failed") from exc
             return []
 
         hits = []
