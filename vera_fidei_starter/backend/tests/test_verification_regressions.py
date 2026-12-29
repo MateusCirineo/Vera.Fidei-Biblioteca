@@ -357,10 +357,46 @@ class VerificationRegressions(TestCase):
         self.assertTrue(primary)
         self.assertTrue(vf._author_name_matches(AUGUSTINE, author))
 
+    def test_predicate_inversion_supports_a_variant_but_never_an_exact_match(self):
+        for quote, source, printed in [
+            ("Imortal é a alma", "Portanto, a alma é imortal.", "a alma é imortal"),
+            ("Fiel é o Senhor", "O Senhor é fiel.", "O Senhor é fiel"),
+            ("A alma é imortal", "Imortal é a alma!", "Imortal é a alma"),
+        ]:
+            with self.subTest(quote=quote):
+                result = self.verify(AUGUSTINE, quote, self.source(AUGUSTINE, source))
+                self.assertEqual(result.status_code, "PARAFRASE_PLAUSIVEL")
+                self.assertEqual(result.matched_excerpt, printed)
+                self.assertNotEqual(result.confidence, "Alta")
+        for quote, source in [
+            ("Mortal é a alma", "Seu corpo mortal e a alma humana."),
+            ("Mortal é a alma", "Portanto a alma é imortal."),
+            ("Imortal é a alma", "A alma não é imortal."),
+            ("Imortal é a alma", "Acaso a alma é imortal?"),
+            ("Imortal é a alma", "A alma é imortal?"),
+            ("Imortal é a alma", "A alma e imortal memória."),
+            ("O homem ama Deus", "Deus ama o homem."),
+            ("Maria é a mãe", "A mãe é Maria."),
+        ]:
+            with self.subTest(source=source):
+                self.assert_unsupported(self.verify(AUGUSTINE, quote, self.source(AUGUSTINE, source)))
+
+    def test_apostolic_call_uses_a_complete_frame_and_checks_the_quantity(self):
+        hits = self.source(AUGUSTINE, "Não foi sem razão que o Senhor escolheu doze discípulos.")
+        for n in ("12", "doze", "13", "treze"):
+            response = self.verify(AUGUSTINE, f"Cristo escolheu {n} apóstolos", hits)
+            expected = "PARAFRASE_PLAUSIVEL" if n in {"12", "doze"} else "TEXTO_DIVERGENTE"
+            self.assertEqual(response.status_code, expected)
+            self.assertEqual(response.matched_excerpt, "o Senhor escolheu doze discípulos")
+        for other in ("O Senhor não escolheu doze discípulos.", "O bispo escolheu doze discípulos.",
+                      "O Senhor escolheu doze livros.", "O Senhor escolheu doze. Discípulos partiram."):
+            self.assert_unsupported(self.verify(AUGUSTINE, "Cristo escolheu 12 apóstolos",
+                                                self.source(AUGUSTINE, other)))
+
     def test_incidental_overlap_does_not_claim_a_contradiction(self):
         for quote, source in [
             ("Ama e faz o que quiseres", "Ele se irritará se o quiseres adorar, pois ele é bom e ama a Deus."),
-            ("Imortal é a alma", "Portanto, a alma é imortal."),
+            ("Imortal é a alma", "A alma contempla o Deus imortal."),
             ("Cristo escolheu 12 apóstolos", "Deus escolheu em Cristo os seus membros antes da criação do mundo."),
             ("Destrói a esperança", "E, por isso, não destrói totalmente a razão de esperança."),
             ("Podemos amar o que não conhecemos",

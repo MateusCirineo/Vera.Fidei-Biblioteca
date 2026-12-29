@@ -11,7 +11,7 @@ from services.citation_integrity import (
     normalize_with_offsets as _normalize_for_search_with_offsets,
 )
 from services.citation_pages import locate_passage
-from services.citation_variants import numeric_span
+from services.citation_variants import call_span, inversion_span, numeric_span
 
 from models.database import SessionLocal, Chunk, Book, BookFile, Translation, VerifiedPassage, init_db
 from schemas.citation import VerifyCitationRequest, VerifyCitationResponse, MatchReference
@@ -779,6 +779,11 @@ class VerificationService:
                 known = "number"
             elif span := _maxim_span(query, payload.attributed_to, text):
                 known = "maxim"
+            elif span := inversion_span(query, text):
+                known = "inversion"
+            elif call := call_span(query, text):
+                span, changed = call
+                known = "changed_quantity" if changed else "call"
         span = span or match.evidence_span
         contributing = [row for left, right, row in owners if span and left < span[1] and right > span[0]]
         if contributing:
@@ -834,6 +839,10 @@ class VerificationService:
                     conflict = conflict or translated.conflict
         author, primary = _provenance(book, chunk, text, span[0], toc)
         author_match = _author_name_matches(payload.attributed_to, author)
+        if known == "changed_quantity":
+            if not primary or not author_match:
+                return None
+            conflict = "number"
         score = self.scorer.combine(text_score, semantic_score, author_match)
         anchor = _lexical_anchor(query, excerpt, translation.text if translation and fidelity == "fiel" else None)
         similarity = 1.0 if exact else _wording_similarity(query, excerpt)
@@ -910,6 +919,12 @@ class VerificationService:
             )
             variant = ("A redação encontrada é uma variante. A fonte não confirma a autoria solicitada."
                        if hit.known else "A localização do texto e a identificação do autor são verificações distintas.")
+        elif hit.known == "inversion":
+            explanation = "Encontrei uma variante com a ordem das palavras invertida."
+            variant = "Para citar literalmente, siga a ordem das palavras da edição."
+        elif hit.known == "call":
+            explanation = "A passagem descreve a mesma escolha com outra redação."
+            variant = "Confira os termos usados pela edição para designar quem escolhe e quem é escolhido."
         elif hit.known == "number":
             explanation = "A quantidade é a mesma. A edição e a consulta usam grafias diferentes para o número."
             variant = "Para uma citação literal, conserve a grafia do número usada na edição."

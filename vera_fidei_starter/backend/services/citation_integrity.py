@@ -32,6 +32,7 @@ _LAYOUT = re.compile(_HYPHEN.pattern + "|" + _NUMBER_HINT.pattern)
 _NUMBER_WORD = re.compile(r"(?<=\d)(?=[^\W\d_])")
 _SEPARATORS = re.compile(r"\W+")
 _SENTENCE = re.compile(r"[^.!?;:…]+")
+_PORTUGUESE_E = re.compile(r"\b[eé]\b")
 _NEGATION = frozenset(
     "nao nunca nem jamais ninguem nada nenhum nenhuma non ne nemo nullus nihil "
     "not never neither nobody nothing nadie aucun aucunement".split()
@@ -143,7 +144,7 @@ def _preceding_negation(source: str, normalized: str, offsets: list[int], start:
     return None
 
 
-def _literal(query: str, text: str, normalized: str, offsets: list[int]) -> Comparison | None:
+def _literal(query: str, text: str, normalized: str, offsets: list[int], raw: str) -> Comparison | None:
     rejected = None
     start = normalized.find(query)
     while start >= 0:
@@ -162,6 +163,14 @@ def _literal(query: str, text: str, normalized: str, offsets: list[int]) -> Comp
             negator = _preceding_negation(text, normalized, offsets, start)
             if negator is None:
                 span = _source_span(text, offsets, start, end)
+                # In short Portuguese clauses, "corpo mortal e a alma" must
+                # not match "Mortal é a alma" after folding diacritics.
+                if len(query.split()) <= 6:
+                    verbs = _PORTUGUESE_E.findall(unicodedata.normalize("NFC", raw.lower()))
+                    original = unicodedata.normalize("NFC", text[slice(*span)].lower())
+                    if "é" in verbs and verbs != _PORTUGUESE_E.findall(original):
+                        start = normalized.find(query, start + 1)
+                        continue
                 return Comparison(exact_span=span, evidence_span=span)
             span = _source_span(text, offsets, negator, end)
             rejected = Comparison(conflict="negation", evidence_span=span)
@@ -289,7 +298,7 @@ def compare(query: str, source: str) -> Comparison:
     if not normalized_query or not source:
         return Comparison()
     normalized, offsets = normalize_with_offsets(source, keep_numbers=any(map(str.isdecimal, query)))
-    literal = _literal(normalized_query, source, normalized, offsets)
+    literal = _literal(normalized_query, source, normalized, offsets, query)
     if literal:
         return literal
 
@@ -319,7 +328,7 @@ def exact_span(query: str, source: str) -> Span | None:
     if not normalized_query or not source:
         return None
     normalized, offsets = normalize_with_offsets(source, keep_numbers=any(map(str.isdecimal, query)))
-    result = _literal(normalized_query, source, normalized, offsets)
+    result = _literal(normalized_query, source, normalized, offsets, query)
     return result.exact_span if result else None
 
 
