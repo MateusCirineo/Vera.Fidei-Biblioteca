@@ -125,6 +125,24 @@ class VerificationRegressions(TestCase):
         hit = self.source(AUGUSTINE, "7 O bem é digno de ser amado. 8 Assim prossegue a exposição.")
         self.assertEqual(self.verify(AUGUSTINE, quote, hit).status_code, "CONFIRMADA_EXATA")
 
+    def test_equivalent_cardinals_preserve_printed_wording_in_both_directions(self):
+        for original, alternate in [("doze", "12"), ("12", "doze"), ("quatorze", "14"), ("2", "duas")]:
+            with self.subTest(original=original):
+                unit = "testemunhas" if original == "2" else "discípulos"
+                quote = f"O Senhor escolheu {alternate} {unit}"
+                printed = f"O Senhor escolheu {original} {unit}"
+                hits = self.source(AUGUSTINE, "Naquele dia, " + printed + ".", page=207)
+                result = self.verify(AUGUSTINE, quote, hits)
+                self.assertEqual(result.status_code, "PARAFRASE_PLAUSIVEL")
+                self.assertEqual(result.matched_excerpt, printed)
+                self.assertEqual(result.reference.pdf_page, 207)
+                self.assertEqual(self.verify(AUGUSTINE, printed, hits).status_code, "CONFIRMADA_EXATA")
+        hits = self.source(AUGUSTINE, "O Senhor escolheu doze discípulos.")
+        for number in ("treze", "13"):
+            self.assertEqual(self.verify(AUGUSTINE, f"O Senhor escolheu {number} discípulos", hits).status_code,
+                             "TEXTO_DIVERGENTE")
+        self.assert_unsupported(self.verify(AUGUSTINE, "O Senhor não escolheu 12 discípulos", hits))
+
     def test_literal_controls_and_altered_readings_of_the_same_passages(self):
         cases = [
             (AGAINST_HERESIES, 29, IRENAEUS,

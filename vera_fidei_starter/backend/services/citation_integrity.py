@@ -58,6 +58,14 @@ def quantity(token: str) -> str | None:
     return str(_CARDINALS[token]) if token in _CARDINALS else None
 
 
+def quantity_forms(token: str) -> tuple[str, ...]:
+    value = quantity(token)
+    if value is None:
+        return ()
+    words = tuple(word for word, number in _CARDINALS.items() if str(number) == value)
+    return words if token.isdecimal() else (value,)
+
+
 @lru_cache(maxsize=2048)
 def _fold(char: str) -> str:
     if char.isascii():

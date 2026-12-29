@@ -11,6 +11,7 @@ from services.citation_integrity import (
     normalize_with_offsets as _normalize_for_search_with_offsets,
 )
 from services.citation_pages import locate_passage
+from services.citation_variants import numeric_span
 
 from models.database import SessionLocal, Chunk, Book, BookFile, Translation, VerifiedPassage, init_db
 from schemas.citation import VerifyCitationRequest, VerifyCitationResponse, MatchReference
@@ -499,7 +500,7 @@ class _Evidence:
     primary: bool
     author_match: bool
     score: float
-    known: bool
+    known: str | None
     similarity: float
     anchor: float
     confirmed_page: bool
@@ -766,8 +767,14 @@ class VerificationService:
         owners = []
         text = _chunk_window_text(db, chunk, before=4, after=5, owners=owners)
         match = compare(query, text)
-        known = None if match.exact_span else _maxim_span(query, payload.attributed_to, text)
-        span = known or match.evidence_span
+        span = match.exact_span
+        known = None
+        if not span:
+            if span := numeric_span(query, text):
+                known = "number"
+            elif span := _maxim_span(query, payload.attributed_to, text):
+                known = "maxim"
+        span = span or match.evidence_span
         contributing = [row for left, right, row in owners if span and left < span[1] and right > span[0]]
         if contributing:
             chunk = contributing[0]
@@ -790,12 +797,16 @@ class VerificationService:
         excerpt = text[slice(*span)]
         # A small local window is enough for most hits. Only expand the best
         # candidate, never fetch five remote editions for a single lookup.
-        located = _locate(source_file, query, excerpt, page, allow_scan=scan)
+        # Find the attested wording on the page. Its literal presence there
+        # does not turn the user's different wording into an exact quotation.
+        located = _locate(source_file, excerpt if known else query, excerpt, page, allow_scan=scan)
         if located:
+            if known and not located.exact:
+                return None
             text, span, page, toc = located.text, located.span, located.page, located.toc
-            exact, conflict = located.exact, located.conflict
+            exact, conflict = located.exact and not known, located.conflict
             excerpt = text[slice(*span)]
-            if not exact and not conflict:
+            if not exact and not conflict and not known:
                 conflict = compare(query, excerpt).conflict
             if page != chunk.pdf_page:
                 translation, fidelity = None, None
@@ -824,7 +835,7 @@ class VerificationService:
         return _Evidence(
             chunk, book, source_file, text, span, page, toc, exact, conflict,
             translation, fidelity, author, primary, author_match, score,
-            bool(known and _maxim_span(query, payload.attributed_to, excerpt)),
+            known,
             similarity, anchor, bool(located),
         )
 
@@ -876,7 +887,7 @@ class VerificationService:
         result = self.classifier.classify(
             hit.score, hit.exact, hit.author_match, translation_fidelity=hit.fidelity,
             lexical_anchor=hit.anchor, intrusion_score=intrusion,
-            ocr_similarity=hit.similarity, known_paraphrase_score=float(hit.known),
+            ocr_similarity=hit.similarity, known_paraphrase_score=float(bool(hit.known)),
         )
         if hit.conflict:
             result = ClassificationResult("TEXTO_DIVERGENTE", "Texto divergente", "Baixa")
@@ -893,6 +904,9 @@ class VerificationService:
                 "Localizei o trecho, mas a referência disponível não permite confirmar a autoria solicitada."
             )
             variant = "A localização do texto e a identificação do autor são verificações distintas."
+        elif hit.known == "number":
+            explanation = "A quantidade é a mesma. A edição e a consulta usam grafias diferentes para o número."
+            variant = "Para uma citação literal, conserve a grafia do número usada na edição."
         else:
             explanation = self.explainer.explain(
                 payload, result, hit.book.title, hit.author,
@@ -900,7 +914,7 @@ class VerificationService:
             )
             variant = _variant_analysis(
                 exact_match=hit.exact, ocr_similarity=hit.similarity, lexical_anchor=hit.anchor,
-                translation_fidelity=hit.fidelity, status_code=result.code, known_paraphrase_score=float(hit.known),
+                translation_fidelity=hit.fidelity, status_code=result.code, known_paraphrase_score=float(bool(hit.known)),
             )
 
         chunk, book, file = hit.chunk, hit.book, hit.source_file
