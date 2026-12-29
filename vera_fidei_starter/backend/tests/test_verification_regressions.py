@@ -360,6 +360,16 @@ class VerificationRegressions(TestCase):
                 self.assertNotEqual(changed.translation_fidelity, "fiel")
                 self.assert_unsupported(self.verify(author, translated + " e todos os seus discípulos", hits))
 
+    def test_patrology_collection_does_not_identify_an_individual_author(self):
+        original = "Habere jam non potest Deum patrem, qui Ecclesiam non habet matrem."
+        for author in ("Varios Padres Latinos", "Vários Padres Gregos"):
+            with self.subTest(author=author):
+                hits = self.source(author, original, page=256)
+                result = self.verify(CYPRIAN, original, hits)
+                self.assertEqual(result.status_code, "AUTORIA_NAO_CONFIRMADA")
+                self.assertIsNone(result.author)
+                self.assertEqual(result.matched_excerpt, original.rstrip("."))
+
     def test_didache_is_an_anonymous_work_not_a_person(self):
         quote = "Existem dois caminhos: um é o caminho da vida, e o outro, o da morte."
         hits = self.source("Didaqué", page_text(APOSTOLIC_FATHERS, 198), page=198, pdf=APOSTOLIC_FATHERS)

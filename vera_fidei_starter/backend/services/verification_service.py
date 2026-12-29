@@ -111,6 +111,8 @@ def _author_matches(attributed_to: str, book, chunk=None) -> bool:
 def _collective(name: str | None) -> bool:
     return _normalize_for_search(name or "") in {
         "padres apostolicos", "padres apologistas", "varios", "varios autores",
+        "varios padres latinos", "varios padres gregos", "varios padres orientais",
+        "padres latinos", "padres gregos", "padres orientais",
         "vvaa", "vv aa", "coletanea", "anonimo", "desconhecido",
     }
 
@@ -214,7 +216,7 @@ def _provenance(book, chunk, text: str, start: int, toc: tuple[str, ...] = (), *
         section_author = _registered_person(toc[0])
         if section_author:
             return section_author, True
-        if _is_work(toc[0]) and _is_work(chunk.chunk_author):
+        if _is_work(toc[0]) and (_is_work(chunk.chunk_author) or _collective(chunk.chunk_author)):
             return None, True
     for value in names:
         if value and not _collective(value) and not _is_work(value):
