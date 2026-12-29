@@ -386,8 +386,9 @@ _MAXIM_VARIANTS = (
      "nao se ama o que nao se conhece", "nao se ama aquilo que nao se conhece",
      "somente se pode amar o que se conhece", "ninguem ama o que desconhece totalmente",
      "nao se ama o que e absolutamente desconhecido"),
-    ("ama et fac quod vis", "dilige et quod vis fac", "ama e faz o que queres",
-     "ama e faz o que quiseres", "amai e fazei o que quiserdes"),
+    ("ama e faze o que quiseres", "ama e faze o que queres", "ama e faz o que queres",
+     "ama e faz o que quiseres", "amai e fazei o que quiserdes",
+     "ama et fac quod vis", "dilige et quod vis fac"),
     ("inquietum est cor nostrum donec requiescat in te",
      "cor nostrum inquietum est donec requiescat in te",
      "nosso coracao esta inquieto ate que repouse em ti",
@@ -396,16 +397,20 @@ _MAXIM_VARIANTS = (
 )
 
 
-def _maxim_span(query: str, attributed_to: str, text: str) -> tuple[int, int] | None:
+def _maxim_variants(query: str, attributed_to: str) -> tuple[str, ...]:
     if not _author_name_matches(attributed_to, "Santo Agostinho de Hipona"):
-        return None
+        return ()
     normalized = _normalize_for_search(query, keep_numbers=True)
     for variants in _MAXIM_VARIANTS:
         if normalized in variants:
-            for variant in variants:
-                span = exact_span(variant, text)
-                if span:
-                    return span
+            return tuple(v for v in variants if v != normalized)
+    return ()
+
+
+def _maxim_span(query: str, attributed_to: str, text: str) -> tuple[int, int] | None:
+    for variant in _maxim_variants(query, attributed_to):
+        if span := exact_span(variant, text):
+            return span
     return None
 
 
@@ -517,8 +522,8 @@ class _Evidence:
             priority = 6
         elif self.conflict:
             priority = 4
-        elif self.known and attributed:
-            priority = 3
+        elif self.known:
+            priority = 3 if attributed else 1
         elif self.similarity >= .75 and attributed:
             priority = 2
         else:
@@ -898,12 +903,13 @@ class VerificationService:
         elif not hit.primary or not hit.author_match:
             result = ClassificationResult("AUTORIA_NAO_CONFIRMADA", "Autoria não confirmada", "Baixa")
             explanation = (
-                "O texto aparece em material de apoio, nota ou relato de uma posição de terceiro. "
+                "A passagem aparece em material de apoio, nota ou relato de uma posição de terceiro. "
                 "Essa ocorrência não comprova quem escreveu a frase."
                 if not hit.primary else
                 "Localizei o trecho, mas a referência disponível não permite confirmar a autoria solicitada."
             )
-            variant = "A localização do texto e a identificação do autor são verificações distintas."
+            variant = ("A redação encontrada é uma variante. A fonte não confirma a autoria solicitada."
+                       if hit.known else "A localização do texto e a identificação do autor são verificações distintas.")
         elif hit.known == "number":
             explanation = "A quantidade é a mesma. A edição e a consulta usam grafias diferentes para o número."
             variant = "Para uma citação literal, conserve a grafia do número usada na edição."

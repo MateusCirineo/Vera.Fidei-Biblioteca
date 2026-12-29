@@ -223,6 +223,21 @@ class VerificationRegressions(TestCase):
                 self.assertIn(GRACE, result.matched_excerpt)
                 self.assertFalse(result.reference.is_primary_source)
 
+    def test_maxim_spelling_variants_keep_the_source_and_its_provenance(self):
+        quote = "Ama e faz o que quiseres"
+        for printed in ("Ama e faze o que queres", "Ama e faze o que quiseres"):
+            hits = self.source(AUGUSTINE, printed + ".")
+            note = self.source(AUGUSTINE, f"59 Expressão semelhante à mais conhecida: “{printed}”.")
+            result = self.verify(AUGUSTINE, quote, note)
+            self.assertEqual(result.status_code, "AUTORIA_NAO_CONFIRMADA")
+            self.assertEqual(result.matched_excerpt, printed)
+            self.assertFalse(result.reference.is_primary_source)
+            primary = self.verify(AUGUSTINE, quote, note + hits)
+            self.assertEqual(primary.status_code, "PARAFRASE_PLAUSIVEL")
+            self.assertEqual(primary.matched_excerpt, printed)
+            self.assert_unsupported(self.verify(AUGUSTINE, quote + " com o dinheiro dos outros", hits))
+            self.assert_unsupported(self.verify(AUGUSTINE, "Não " + quote, hits))
+
     def test_maxims_require_substantiation_in_the_actual_passage(self):
         for quote, source in (
             ("Ama e faz o que quiseres", "Concede-me o que me ordenas, e ordena o que quiseres."),
