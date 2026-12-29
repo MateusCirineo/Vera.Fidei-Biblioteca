@@ -7,8 +7,9 @@ from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, Field
 
 from core.api_key_auth import require_vf_api_key
+from core.verification_quota import get_verification_usage
 from models.database import SessionLocal, ApiKey, User, VerificationHistory
-from schemas.citation import VerifyCitationRequest
+from schemas.citation import VerifyCitationRequest, VerifyCitationResponse
 from services.verification_service import VerificationService
 
 router = APIRouter()
@@ -21,7 +22,7 @@ class VerifyPublicRequest(BaseModel):
     autor: str | None = None
 
 
-@router.post("/verificar")
+@router.post("/verificar", response_model=VerifyCitationResponse)
 def verificar_publica(
     payload: VerifyPublicRequest,
     current_user: User = Depends(require_vf_api_key),
@@ -53,10 +54,18 @@ def verificar_publica(
         with SessionLocal() as db:
             db.add(entry)
             db.commit()
+            # Count the committed verification, not requests made with this key.
+            # Failure to read the counter must not result in another history write.
+            quota = get_verification_usage(db, current_user)
+            result = result.model_copy(update={"quota": quota})
     except Exception:
-        logger.exception("Falha ao salvar histórico da API pública para user_id=%s", current_user.id)
+        logger.exception("Falha no histórico ou na cota da API pública para user_id=%s", current_user.id)
 
-    return result.model_dump()
+    response = result.model_dump()
+    # PT is an internal catalog tag. Keep it for history and other consumers.
+    if result.reference and result.reference.collection.strip().upper() == "PT":
+        response["reference"]["collection"] = ""
+    return response
 
 
 @router.get("/status")
