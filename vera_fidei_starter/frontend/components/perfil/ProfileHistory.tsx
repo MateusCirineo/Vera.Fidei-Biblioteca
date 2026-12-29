@@ -269,7 +269,7 @@ function HistoryEntryCard({
           {[
             entry.reference.is_primary_source === false ? 'Fonte de apoio' : null,
             entry.work,
-            entry.reference.collection,
+            entry.reference.collection?.trim().toUpperCase() === 'PT' ? null : entry.reference.collection,
             entry.reference.volume ? `vol. ${entry.reference.volume}` : null,
             entry.reference.pdf_page ? `p. ${entry.reference.pdf_page}` : null,
             entry.reference.edition_label,

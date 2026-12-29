@@ -21,7 +21,8 @@ export default function MatchReferenceCard({
   const isPrimary = reference.is_primary_source
 
   const locationParts: string[] = []
-  if (reference.collection) locationParts.push(reference.collection)
+  const collection = reference.collection?.trim()
+  if (collection && collection.toUpperCase() !== 'PT') locationParts.push(collection)
   if (reference.volume) locationParts.push(`vol. ${reference.volume}`)
   if (reference.column_start) locationParts.push(`col. ${reference.column_start}`)
   if (reference.chapter_or_section) locationParts.push(reference.chapter_or_section)

@@ -127,7 +127,7 @@ export default function VerificadorScreen({ navigation }: { navigation: any }) {
 
   const reference = result?.reference
   const location = reference ? [
-    reference.collection,
+    reference.collection?.trim().toUpperCase() === 'PT' ? null : reference.collection,
     reference.volume ? `vol. ${reference.volume}` : null,
     reference.column_start ? `col. ${reference.column_start}${reference.column_end && reference.column_end !== reference.column_start ? `–${reference.column_end}` : ''}` : null,
     reference.chapter_or_section,
