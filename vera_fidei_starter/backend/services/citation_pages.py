@@ -109,7 +109,7 @@ def _on_page(pages, toc, number, query, excerpt, accept=None):
     # Reapply the same context rule when moving from the index to the PDF.
     # A nearby question or conditional may contain the same literal words.
     if accept:
-        span = exact_span(query, window, accept=accept)
+        span = exact_span(query, window, accept=lambda text, s: s[1] > start and accept(text, s))
         if not span:
             return None
         match = Comparison(exact_span=span)

@@ -155,6 +155,33 @@ class VerificationRegressions(TestCase):
             with self.subTest(quote=quote, source=source):
                 self.assert_unsupported(self.verify(AUGUSTINE, quote, self.source(AUGUSTINE, source)))
 
+    def test_numeric_variant_must_not_cut_a_compound_quantity_at_either_end(self):
+        for quote, source in [
+            ("O número dos soldados era 12", "O número dos soldados era doze mil."),
+            ("2 homens seguiram o Senhor", "Cento e dois homens seguiram o Senhor."),
+            ("Doze homens seguiram o Senhor", "1.012 homens seguiram o Senhor."),
+            ("O número dos soldados era doze", "O número dos soldados era 12.000."),
+        ]:
+            with self.subTest(source=source):
+                self.assert_unsupported(self.verify(AUGUSTINE, quote, self.source(AUGUSTINE, source)))
+        for quote, source in [
+            ("O número dos soldados era 12", "O número dos soldados era doze."),
+            ("2 homens seguiram o Senhor", "Dois homens seguiram o Senhor."),
+        ]:
+            with self.subTest(source=source):
+                result = self.verify(AUGUSTINE, quote, self.source(AUGUSTINE, source))
+                self.assertEqual(result.status_code, "PARAFRASE_PLAUSIVEL")
+
+    def test_explicit_denial_is_not_support_for_a_variant(self):
+        for quote, source in [
+            ("Cristo escolheu 12 apóstolos", "É falso que o Senhor escolheu doze discípulos."),
+            ("Cristo escolheu 12 apóstolos", "Não se pode afirmar que o Senhor escolheu doze discípulos."),
+            ("Ama e faz o que quiseres", "É falso dizer: ‘Ama e faze o que quiseres’"),
+            ("Ama e faz o que quiseres", "É incorreto afirmar que ama e faze o que quiseres."),
+        ]:
+            with self.subTest(source=source):
+                self.assert_unsupported(self.verify(AUGUSTINE, quote, self.source(AUGUSTINE, source)))
+
     def test_equivalent_cardinals_preserve_printed_wording_in_both_directions(self):
         for original, alternate in [("doze", "12"), ("12", "doze"), ("quatorze", "14"), ("2", "duas")]:
             with self.subTest(original=original):

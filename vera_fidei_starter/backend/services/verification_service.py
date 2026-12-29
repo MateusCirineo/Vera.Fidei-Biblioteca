@@ -12,7 +12,7 @@ from services.citation_integrity import (
 )
 from services.citation_pages import locate_passage
 from services.citation_variants import (
-    assertion_context, call_span, inversion_span, numeric_span, search_variants, supported_context,
+    assertion_context, call_span, inversion_span, numeric_context, numeric_span, search_variants, supported_context,
 )
 
 from models.database import SessionLocal, Chunk, Book, BookFile, Translation, VerifiedPassage, init_db
@@ -414,7 +414,7 @@ def _maxim_variants(query: str, attributed_to: str) -> tuple[str, ...]:
 
 def _maxim_span(query: str, attributed_to: str, text: str) -> tuple[int, int] | None:
     for variant in _maxim_variants(query, attributed_to):
-        if span := exact_span(variant, text):
+        if span := exact_span(variant, text, accept=supported_context):
             return span
     return None
 
@@ -814,7 +814,9 @@ class VerificationService:
         # candidate, never fetch five remote editions for a single lookup.
         # Find the attested wording on the page. Its literal presence there
         # does not turn the user's different wording into an exact quotation.
-        accept = assertion_context if known == "inversion" else None
+        accept = None
+        if known:
+            accept = {"inversion": assertion_context, "number": numeric_context}.get(known, supported_context)
         located = _locate(source_file, excerpt if known else query, excerpt, page, allow_scan=scan, accept=accept)
         if located:
             if known and not located.exact:
@@ -843,7 +845,7 @@ class VerificationService:
                 parallel = translation.text[slice(*translated.evidence_span)]
                 if _comparable_difference(query, parallel, translated.conflict):
                     conflict = conflict or translated.conflict
-        if known and not (accept or supported_context)(text, span):
+        if accept and not accept(text, span):
             return None
         author, primary = _provenance(book, chunk, text, span[0], toc)
         author_match = _author_name_matches(payload.attributed_to, author)

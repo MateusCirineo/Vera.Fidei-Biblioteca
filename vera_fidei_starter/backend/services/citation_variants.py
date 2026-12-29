@@ -27,14 +27,32 @@ def supported_context(text: str, span: tuple[int, int]) -> bool:
         return False
     lead = normalize(re.split(r"[.!?;]", text[max(0, start-140):start])[-1])
     return not re.search(
-        r"\b(?:nao|nunca|jamais)(?: e)?(?: verdade| verdadeiro| justo| correto| possivel)?"
+        r"\b(?:(?:nao|nunca|jamais)(?: e| se pode| podemos| pode)?"
+        r"(?: verdade| verdadeiro| justo| correto| possivel)?|(?:e )?(?:falso|incorreto|errado))"
         r"(?: dizer| afirmar| afirmar se| dizer se| admitir)?(?: que)?$", lead,
     )
 
 
+def numeric_context(text: str, span: tuple[int, int]) -> bool:
+    # If a quantity sits on the edge of a quotation we need an actual boundary
+    # in the source too. Never take "dois" out of "cento e dois", or 12 of 12.000.
+    start, end = span
+    words = normalize(text[start:end], keep_numbers=True).split()
+    if not words or not supported_context(text, span):
+        return False
+    if quantity(words[0]) is not None:
+        lead = text[:start].rstrip()
+        if lead and not re.search(r'(?:^|[^\d])[.!?;:,«“"]$', lead):
+            return False
+    if quantity(words[-1]) is not None:
+        if not re.match(r'\s*(?:$|[.!?;:,»”"](?!\d))', text[end:]):
+            return False
+    return True
+
+
 def numeric_span(query: str, text: str) -> tuple[int, int] | None:
     for variant in numeric_variants(query):
-        if span := exact_span(variant, text):
+        if span := exact_span(variant, text, accept=numeric_context):
             return span
     return None
 
