@@ -312,7 +312,10 @@ def compare(query: str, source: str) -> Comparison:
     terms = _terms(words)
     best_score = (0, 0)
     best = Comparison()
-    for match in _SENTENCE.finditer(source):
+    # A submitted colon can connect a claim to its enumeration. Keep those
+    # together when comparing amounts, without crossing a sentence boundary.
+    sentences = re.compile(r"[^.!?;…]+") if ":" in query else _SENTENCE
+    for match in sentences.finditer(source):
         start = bisect_left(offsets, match.start())
         end = bisect_left(offsets, match.end())
         sentence = normalized[start:end].split()

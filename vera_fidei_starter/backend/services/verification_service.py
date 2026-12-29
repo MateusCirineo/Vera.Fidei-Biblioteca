@@ -145,22 +145,31 @@ def _author_scope(db, requested: str) -> list[int]:
 
 _NAME = r"[A-ZÀ-ÖØ-Þ][^\W\d_]+(?:\s+(?:(?:de|da|do|dos|das)\s+)?[A-ZÀ-ÖØ-Þ][^\W\d_]+){0,4}"
 _CREDIT = re.compile(
-    rf"(?:\b(?i:diz|escreve|escreveu|disse|afirma|afirmou|segundo)\s+({_NAME})"
+    rf"(?:\b(?i:diz|escreve|escreveu|disse|afirma|afirmou|segundo)\s+"
+    rf"(?:(?i:o apóstolo|o profeta|o poeta)\s+)?({_NAME})"
     rf"|\b({_NAME})\s+(?i:diz|disse|escreveu|escreve|afirma|afirmou))"
     r'\s*(?::\s*["“«‘]?|,?\s*["“«‘])\s*$'
 )
 
 
-def _credit(text: str, start: int) -> str | None:
-    """Only a named speech clause immediately introducing these words counts."""
-    lead = text[max(0, start - 160):start]
+def _speech(text: str, start: int) -> tuple[str | None, bool]:
+    """Return explicit credit and whether the surrounding attribution is denied."""
+    lead = text[max(0, start - 480):start]
+    # An excerpt may start inside a longer quotation, but a closing delimiter
+    # ends that credit even when the two statements have the same subject.
+    opening = re.search(r'["“«‘][^"“”«»‘’]*$', lead)
+    if opening:
+        lead = lead[:opening.start() + 1]
+    clause = _normalize_for_search(re.split(r"[.!?;]", lead)[-1])
+    if re.search(r"\b(?:nao|nunca|jamais)\b.{0,50}\b(?:diz|disse|escreve|escreveu|afirma|afirmou)\b", clause):
+        return None, True
     match = _CREDIT.search(lead)
     if not match:
-        return None
+        return None, False
     name = " ".join((match[1] or match[2]).split())
     if _is_work(name) or _collective(name):
-        return None
-    return name
+        return None, False
+    return name, False
 
 
 def _provenance(book, chunk, text: str, start: int, toc: tuple[str, ...] = (), *,
@@ -186,12 +195,13 @@ def _provenance(book, chunk, text: str, start: int, toc: tuple[str, ...] = (), *
         editorial = True
     if re.search(r"\b(?:adagio(?: teologico)?|segundo o autor)$", lead):
         editorial = True
-    if not _credit(text, start) and re.search(r"\bcomo (?:diz|escreve) \w+(?: \w+){0,3}$", lead):
+    credit, denied = _speech(text, start)
+    if denied or (not credit and re.search(r"\bcomo (?:diz|escreve) \w+(?: \w+){0,3}$", lead)):
         editorial = True
     # A quoted sentence in an editor's account of another author's position
     # is secondary evidence even when the edition bears that author's name.
     quoted = text[:start].rstrip().endswith(('"', '“', '«'))
-    if quoted and re.search(r"\b(?:para|segundo|conforme) (?:santo|santa|sao|sto|sta|papa) \w+\b", lead):
+    if quoted and not credit and re.search(r"\b(?:para|segundo|conforme) (?:santo|santa|sao|sto|sta|papa) \w+\b", lead):
         editorial = True
     primary = bool(book.is_primary_source) and not editorial
     if not primary:
@@ -897,7 +907,7 @@ class VerificationService:
         if accept and not accept(text, span):
             return None
         author, primary = _provenance(book, chunk, text, span[0], toc, page=page)
-        credit = _credit(text, span[0]) if primary else None
+        credit = _speech(text, span[0])[0] if primary else None
         if credit:
             primary = False
         author_match = _author_name_matches(payload.attributed_to, author)
@@ -1041,7 +1051,8 @@ class VerificationService:
         elif result.code == "NAO_ENCONTRADA":
             return _not_found()
         elif not hit.primary or not hit.author_match:
-            if hit.credit and hit.author and _author_name_matches(payload.attributed_to, hit.credit):
+            if (hit.credit and hit.author and not _author_name_matches(hit.author, hit.credit)
+                    and _author_name_matches(payload.attributed_to, hit.credit)):
                 result = ClassificationResult("CITADA_POR_OUTRO_AUTOR", "Citada por outro autor", "Baixa")
                 explanation = (f"{hit.author} atribui essas palavras a {hit.credit}. "
                                "A passagem documenta a citação indireta. A obra original não foi confirmada.")

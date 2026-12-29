@@ -168,6 +168,25 @@ class VerificationRegressions(TestCase):
                 hits = self.source(CYPRIAN, lead + GRACE)
                 self.assertEqual(self.verify(CYPRIAN, GRACE, hits).status_code, "CONFIRMADA_EXATA")
 
+    def test_credit_survives_introductory_words_but_not_the_close_of_a_quote(self):
+        for lead in ["Diz o apóstolo Paulo: “", "Segundo São Paulo, “", "Paulo escreveu: “Vede, pois! "]:
+            with self.subTest(lead=lead):
+                hits = self.source(CYPRIAN, lead + GRACE + "”.")
+                self.assertEqual(self.verify("Paulo", GRACE, hits).status_code, "CITADA_POR_OUTRO_AUTOR")
+                self.assert_unsupported(self.verify(CYPRIAN, GRACE, hits))
+        hits = self.source(CYPRIAN, "Paulo escreveu: “Vede, pois!”. " + GRACE)
+        self.assertEqual(self.verify(CYPRIAN, GRACE, hits).status_code, "CONFIRMADA_EXATA")
+
+    def test_denied_credit_or_self_reference_cannot_certify_another_writer(self):
+        for lead in ["Jamais escreveu Paulo: “", "Paulo não escreveu: “", "Não foi Paulo quem disse: “"]:
+            with self.subTest(lead=lead):
+                hits = self.source(CYPRIAN, lead + GRACE + "”.")
+                result = self.verify("Paulo", GRACE, hits)
+                self.assertNotEqual(result.status_code, "CITADA_POR_OUTRO_AUTOR")
+                self.assert_unsupported(self.verify(CYPRIAN, GRACE, hits))
+        hits = self.source("Paulo", "Paulo escreveu: “" + GRACE + "”.")
+        self.assertNotEqual(self.verify("Paulo", GRACE, hits).status_code, "CITADA_POR_OUTRO_AUTOR")
+
     def test_secondary_match_yields_to_a_primary_copy_in_the_authors_scope(self):
         notes = self.source(CYPRIAN, "Como diz Agostinho: “" + GRACE + "”.")
         own = self.source(AUGUSTINE, GRACE)
@@ -348,6 +367,9 @@ class VerificationRegressions(TestCase):
         self.assertEqual(result.status_code, "AUTORIA_NAO_CONFIRMADA")
         self.assertIsNone(result.author)
         self.assertEqual(result.reference.pdf_page, 198)
+        changed = self.verify("Didaqué", quote.replace("dois", "três"), hits)
+        self.assertEqual(changed.status_code, "TEXTO_DIVERGENTE")
+        self.assertIn("dois caminhos", changed.matched_excerpt)
 
     def test_negative_preserved_in_translation_and_in_original_portuguese(self):
         for translated in (False, True):
