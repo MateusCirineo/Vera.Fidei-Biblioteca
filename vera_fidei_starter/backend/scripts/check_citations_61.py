@@ -8,6 +8,12 @@ Run from the installed backend directory with PGOPTIONS set to
 The review tree contains both scripts and the candidate backend modules.
 On a host with just Python, from the directory holding the two JSONL files:
     python3 -B scripts/check_citations_61.py --summary 1 [--size 16] [--authors]
+
+Add --variants to both runs and the summary to include the 11 Augustine
+controls. The two SHA-256 values then cover each complete run separately,
+including author names (UTF-8 Python json.dumps, no trailing newline).
+For this mode the candidate tree must contain services/verification_service.py
+and services/citation_variants.py. Unchanged modules may come from the installation.
 """
 import argparse
 import hashlib
@@ -53,21 +59,46 @@ EXTRA_QUERIES = (
 )
 
 
-def run(mode):
+VARIANT_QUERIES = (
+    ("V01", "Santo Agostinho", "Ama e faze o que quiseres", None),
+    ("V02", "Santo Agostinho", "Ama e faze o que queres", None),
+    ("V03", "Santo Agostinho", "Ama e faze o que quiseres com o dinheiro dos outros", None),
+    ("V04", "Santo Agostinho", "A alma é imortal", None),
+    ("V05", "Santo Agostinho", "Portanto, a alma é imortal", None),
+    ("V06", "Santo Agostinho", "A alma é mortal", None),
+    ("V07", "Santo Agostinho", "O Senhor escolheu doze discípulos", None),
+    ("V08", "Santo Agostinho", "O Senhor escolheu 12 discípulos", None),
+    ("V09", "Santo Agostinho", "O Senhor escolheu treze discípulos", None),
+    ("V10", "Santo Agostinho", "O Senhor escolheu 13 discípulos", None),
+    ("V11", "Santo Agostinho", "Cristo escolheu doze apóstolos", None),
+)
+
+
+def additions(variants):
+    return EXTRA_QUERIES + VARIANT_QUERIES if variants else EXTRA_QUERIES
+
+
+def run(mode, variants=False):
     installed = Path.cwd()
     review = Path(__file__).resolve().parent.parent
     sys.path.insert(0, str(installed))
-    modules = ["services.verification_service", "search.text_search"]
-    if (review / "utils" / "author_detection.py").is_file():
-        modules.append("utils.author_detection")
     root = review if mode == "teste" else installed
-    for name in modules:
-        package = name.split(".")[0]
+    modules = {"services.verification_service": root, "search.text_search": root}
+    if variants:
         if mode == "teste":
+            modules["services.citation_variants"] = review
+        for name in ("services.citation_integrity", "services.citation_pages",
+                     "search.text_search", "utils.author_detection"):
+            candidate = root.joinpath(*name.split(".")).with_suffix(".py")
+            modules[name] = root if candidate.is_file() else installed
+    elif (review / "utils" / "author_detection.py").is_file():
+        modules["utils.author_detection"] = root
+    if mode == "teste":
+        for package in sorted({name.split(".")[0] for name in modules}):
             importlib.import_module(package).__path__.insert(0, str(review / package))
-    for name in modules:
+    for name, expected_root in modules.items():
         source = Path(importlib.import_module(name).__file__).resolve()
-        if source != root.joinpath(*name.split(".")).with_suffix(".py").resolve():
+        if source != expected_root.joinpath(*name.split(".")).with_suffix(".py").resolve():
             raise RuntimeError(f"Unexpected module for {mode}: {source}")
         print(mode, source, file=sys.stderr)
 
@@ -75,7 +106,7 @@ def run(mode):
     sys.path.insert(0, str(review / "scripts"))
     import check_citations
 
-    check_citations.QUERIES += EXTRA_QUERIES
+    check_citations.QUERIES += additions(variants)
     check_citations.run()
 
 
@@ -102,15 +133,21 @@ def display(row, authors):
 def summary(args):
     prod, test = read_results(args.prod), read_results(args.teste)
     ids = [row["id"] for row in prod]
-    if (len(ids) != 61 or len(set(ids)) != 61 or ids != [row["id"] for row in test]
-            or ids[29:] != [q[0] for q in EXTRA_QUERIES]):
-        raise ValueError("Expected 61 distinct cases in matching order.")
+    expected = "R1 R2 S1 S2 N1 N2 C3 C4 C1 C2 E1 E2 EX1 EX2 T1 T2 T3 I1 I2 A1 A2 A3 A4 M1 M2 D1 D2 H1 H2".split()
+    expected.extend(q[0] for q in additions(args.variants))
+    if ids != expected or ids != [row["id"] for row in test]:
+        raise ValueError(f"Expected {len(expected)} distinct cases in matching order.")
     if args.size < 1 or args.summary < 1 or (args.summary - 1) * args.size >= len(ids):
         raise ValueError("Invalid page or page size.")
     start = (args.summary - 1) * args.size
     end = min(start + args.size, len(ids))
-    data = json.dumps([fields(row) for row in prod + test]) + "\n"
-    print("SHA256", hashlib.sha256(data.encode("utf-8")).hexdigest())
+    if args.variants:
+        for mode, rows in (("prod", prod), ("teste", test)):
+            data = json.dumps([fields(row) + [row["author"]] for row in rows])
+            print("SHA256", mode, hashlib.sha256(data.encode("utf-8")).hexdigest())
+    else:
+        data = json.dumps([fields(row) for row in prod + test]) + "\n"
+        print("SHA256", hashlib.sha256(data.encode("utf-8")).hexdigest())
     heading = "AUTOR" if args.authors else "PDF/PAG"
     print(f"ID  {'PRODUCAO':<23}{heading:<13}{'TESTE':<23}{heading}")
     for i in range(start, end):
@@ -123,6 +160,7 @@ def main():
     parser.add_argument("--summary", type=int, metavar="PAGE")
     parser.add_argument("--size", type=int, default=16)
     parser.add_argument("--authors", action="store_true")
+    parser.add_argument("--variants", action="store_true", help="Append the 11 Augustine controls (72 total)")
     parser.add_argument("--prod", type=Path, default=Path("prod"))
     parser.add_argument("--teste", type=Path, default=Path("teste"))
     args = parser.parse_args()
@@ -131,7 +169,7 @@ def main():
     if args.summary is not None:
         summary(args)
     else:
-        run(args.mode)
+        run(args.mode, args.variants)
 
 
 if __name__ == "__main__":
