@@ -267,6 +267,23 @@ class VerificationRegressions(TestCase):
                 self.assertEqual(result.author, "Taciano, o Sírio")
                 self.assertEqual(result.reference.pdf_page, 47)
 
+    def test_justin_name_variants_resolve_to_the_same_person_without_matching_namesakes(self):
+        quote = "Deus não tem necessidade de nenhuma oferta material dos homens"
+        hits = self.source("São Justino Mártir", quote)
+        for name in ("São Justino de Roma", "Justino de Roma", "S. Justino Mártir",
+                     "São Justino Mártir", "Justino, o Mártir", "Justino Martir"):
+            with self.subTest(name=name):
+                self.assertEqual(self.verify(name, quote, hits).status_code, "CONFIRMADA_EXATA")
+        for name in ("Justino de Jerusalém", "Justino Mártir de outra cidade", "Justino II"):
+            with self.subTest(name=name):
+                self.assert_unsupported(self.verify(name, quote, hits))
+
+    def test_unregistered_suffix_does_not_prove_identity(self):
+        self.assertFalse(vf._author_name_matches("Clemente", "Clemente de Alexandria"))
+        self.assertFalse(vf._author_name_matches("João", "São João Crisóstomo"))
+        self.assertTrue(vf._author_name_matches("Sto. Inácio de Antioquia", IGNATIUS))
+        self.assertTrue(vf._author_name_matches("Sto. Tomás de Aquino", THOMAS))
+
     def test_title_is_not_an_author_even_without_a_pdf_outline(self):
         quote = "O homem aprende a conhecer as coisas da fé."
         for title in ("Carta a Diogneto", "Confissões", "Contra as Heresias", "Carta a Policarpo"):

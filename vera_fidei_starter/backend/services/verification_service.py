@@ -35,7 +35,6 @@ from utils.author_detection import (
     detect_author,
     detect_canonical_title,
     PATRISTIC_AUTHORS, PERSON_ALIASES, WORK_AUTHOR_ALIASES,
-    _normalize_for_alias,
 )
 
 
@@ -62,15 +61,13 @@ def _detect_language(text: str, hint: str | None = None) -> str:
         return "unknown"
 
 
-def _author_core(value: str | None) -> str:
-    norm = _normalize_for_alias(value or "")
-    norm = re.sub(r"\b(santo|santa|sao|beato|beata|papa|padre)\b", " ", norm)
-    norm = re.sub(r"\b(de|da|do|dos|das|e)\b", " ", norm)
-    return re.sub(r"\s+", " ", norm).strip()
+def _author_core(value: str) -> str:
+    norm = _normalize_for_search(value, keep_numbers=True)
+    return re.sub(r"^(?:santo|santa|sao|sto|sta|s|beato|beata|papa|padre)\s+", "", norm)
 
 
-_PERSON_NAMES = {_normalize_for_search(name): name for name in PATRISTIC_AUTHORS}
-_PERSON_NAMES.update({_normalize_for_search(k): v for k, v in PERSON_ALIASES.items()})
+_PERSON_NAMES = {_author_core(name): name for name in PATRISTIC_AUTHORS}
+_PERSON_NAMES.update({_author_core(k): v for k, v in PERSON_ALIASES.items()})
 _WORK_NAMES = {_normalize_for_search(k) for k in WORK_AUTHOR_ALIASES}
 _WORK_PREFIX = re.compile(r"^(?:(?:primeira|segunda|terceira|[ivx]+) )?(?:cartas?|epistolas?|homilias?|tratado|discurso|dialogo|apologia|sermoes|sermao|comentario)\b")
 
@@ -81,9 +78,7 @@ def _is_work(value: str | None) -> bool:
 
 
 def _registered_person(value: str) -> str | None:
-    key = _normalize_for_search(value)
-    bare = re.sub(r"^(?:santo|santa|sao|beato|beata|papa|padre)\s+", "", key)
-    return _PERSON_NAMES.get(key) or _PERSON_NAMES.get(bare)
+    return _PERSON_NAMES.get(_author_core(value))
 
 
 def _canonical_name(value: str) -> str:
@@ -94,10 +89,8 @@ def _author_name_matches(left: str | None, right: str | None) -> bool:
     if not left or not right or _is_work(left) or _is_work(right):
         return False
     first, second = (_author_core(_canonical_name(v)) for v in (left, right))
-    if not first or not second:
-        return False
-    short, long = sorted((first, second), key=len)
-    return short == long or (len(short) >= 6 and long.startswith(short + " "))
+    # A shared first name is not enough evidence to identify two writers.
+    return bool(first and first == second)
 
 
 def _author_matches(attributed_to: str, book, chunk=None) -> bool:

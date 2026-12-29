@@ -752,6 +752,9 @@ PERSON_ALIASES: dict[str, str] = {
     # Justino
     "justino mártir":               "São Justino Mártir",
     "justino martir":               "São Justino Mártir",
+    "justino de roma":              "São Justino Mártir",
+    "justino o martir":             "São Justino Mártir",
+    "sao justino de roma":          "São Justino Mártir",
     "justino":                      "São Justino Mártir",
     "são justino":                  "São Justino Mártir",
     # Apologistas
