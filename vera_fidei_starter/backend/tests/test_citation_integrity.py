@@ -130,6 +130,27 @@ def test_omitted_negation_is_included_in_the_reported_evidence():
     assert source[slice(*result.evidence_span)] == "não é mortal por acaso"
 
 
+def test_initial_negation_changes_only_the_first_occurrence_of_a_repeated_verb():
+    statement = "Sou trigo de Deus e sou moído pelos dentes das feras"
+    query = "Não " + statement.lower()
+    sentence = statement + ", para encontrar-me como pão puro de Cristo"
+    source = "Deixai-me ser comida para as feras. " + sentence + "."
+    result = compare(query, source)
+    assert result.conflict == "negation"
+    assert source[slice(*result.evidence_span)] == sentence
+
+
+def test_repeated_verb_preserves_independent_literal_support_and_existing_denials():
+    statement = "Sou servo da verdade e sou amigo da paz"
+    denial = "Não " + statement.lower()
+    for query, other in [(statement, denial), (denial, statement)]:
+        source = f"{other}. {query}."
+        result = compare(query, source)
+        assert result.conflict is None
+        assert source[slice(*result.exact_span)] == query
+    assert integrity_conflict(denial, "Nunca " + statement.lower()) is None
+
+
 def test_different_verb_is_not_a_polarity_conflict_by_itself():
     assert integrity_conflict(
         "A graça não destrói a natureza, mas a aperfeiçoa",

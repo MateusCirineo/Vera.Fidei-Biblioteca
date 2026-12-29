@@ -234,6 +234,13 @@ def _parallel_change(query: list[str], source: list[str], common: set[str]) -> s
         return None
     if imperative_contrast(query, source):
         return "negation"
+    # A second affirmative use of the same verb can mask an added "não"
+    # in the per-word polarity sets. Align the entire remaining clause.
+    if query[0] == "nao" and query[1] in query[2:]:
+        clause = query[1:]
+        for start in range(len(source) - len(clause) + 1):
+            if source[start:start + len(clause)] == clause and _negator(source, start) is None:
+                return "negation"
     for start in range(len(source) - size + 1):
         if source[start] != query[0]:
             continue
