@@ -430,6 +430,21 @@ class VerificationRegressions(TestCase):
         self.assertTrue(primary)
         self.assertTrue(vf._author_name_matches(AUGUSTINE, author))
 
+    def test_inversion_skips_a_conditional_to_find_the_assertion_in_its_own_chunk(self):
+        conditional = "Mas confia-se que a alma é imortal se se prova que também nela está a verdade."
+        assertion = "Portanto, a alma é imortal: creia em seus raciocínios."
+        hits = self.source(AUGUSTINE, conditional, assertion, page=73)
+        result = self.verify(AUGUSTINE, "Imortal é a alma", hits[:1])
+        self.assertEqual(result.status_code, "PARAFRASE_PLAUSIVEL")
+        self.assertEqual(result.reference.pdf_page, 74)
+        self.assertEqual(result.matched_excerpt, "a alma é imortal")
+        self.assertTrue(result.context_before.endswith("Portanto,"))
+        self.assertTrue(result.context_after.startswith(": creia"))
+
+    def test_inversion_does_not_use_a_conditional_or_a_question_as_a_conclusion(self):
+        hits = self.source(AUGUSTINE, "Acaso a alma é imortal? A alma é imortal se isso se provar.")
+        self.assert_unsupported(self.verify(AUGUSTINE, "Imortal é a alma", hits))
+
     def test_predicate_inversion_supports_a_variant_but_never_an_exact_match(self):
         for quote, source, printed in [
             ("Imortal é a alma", "Portanto, a alma é imortal.", "a alma é imortal"),

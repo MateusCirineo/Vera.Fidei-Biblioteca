@@ -5,11 +5,13 @@ from __future__ import annotations
 import re
 import unicodedata
 from bisect import bisect_left
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
 
 
 Span = tuple[int, int]
+SpanFilter = Callable[[str, Span], bool]
 
 
 @dataclass(frozen=True)
@@ -144,7 +146,8 @@ def _preceding_negation(source: str, normalized: str, offsets: list[int], start:
     return None
 
 
-def _literal(query: str, text: str, normalized: str, offsets: list[int], raw: str) -> Comparison | None:
+def _literal(query: str, text: str, normalized: str, offsets: list[int], raw: str,
+             accept: SpanFilter | None = None) -> Comparison | None:
     rejected = None
     start = normalized.find(query)
     while start >= 0:
@@ -171,6 +174,9 @@ def _literal(query: str, text: str, normalized: str, offsets: list[int], raw: st
                     if "é" in verbs and verbs != _PORTUGUESE_E.findall(original):
                         start = normalized.find(query, start + 1)
                         continue
+                if accept is not None and not accept(text, span):
+                    start = normalized.find(query, start + 1)
+                    continue
                 return Comparison(exact_span=span, evidence_span=span)
             span = _source_span(text, offsets, negator, end)
             rejected = Comparison(conflict="negation", evidence_span=span)
@@ -323,12 +329,12 @@ def compare(query: str, source: str) -> Comparison:
     return best
 
 
-def exact_span(query: str, source: str) -> Span | None:
+def exact_span(query: str, source: str, *, accept: SpanFilter | None = None) -> Span | None:
     normalized_query = normalize(query, keep_numbers=True)
     if not normalized_query or not source:
         return None
     normalized, offsets = normalize_with_offsets(source, keep_numbers=any(map(str.isdecimal, query)))
-    result = _literal(normalized_query, source, normalized, offsets, query)
+    result = _literal(normalized_query, source, normalized, offsets, query, accept)
     return result.exact_span if result else None
 
 

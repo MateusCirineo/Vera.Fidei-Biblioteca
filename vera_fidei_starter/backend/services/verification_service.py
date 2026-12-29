@@ -11,7 +11,9 @@ from services.citation_integrity import (
     normalize_with_offsets as _normalize_for_search_with_offsets,
 )
 from services.citation_pages import locate_passage
-from services.citation_variants import call_span, inversion_span, numeric_span, search_variants, supported_context
+from services.citation_variants import (
+    assertion_context, call_span, inversion_span, numeric_span, search_variants, supported_context,
+)
 
 from models.database import SessionLocal, Chunk, Book, BookFile, Translation, VerifiedPassage, init_db
 from schemas.citation import VerifyCitationRequest, VerifyCitationResponse, MatchReference
@@ -534,7 +536,7 @@ class _Evidence:
         return priority, self.confirmed_page, self.anchor, self.similarity, self.score, -self.chunk.id
 
 
-def _locate(source_file, query: str, excerpt: str, page: int | None, allow_scan: bool = False):
+def _locate(source_file, query: str, excerpt: str, page: int | None, allow_scan: bool = False, *, accept=None):
     if not source_file or not source_file.stored_path:
         return None
     try:
@@ -546,7 +548,7 @@ def _locate(source_file, query: str, excerpt: str, page: int | None, allow_scan:
             path = storage.resolve_for_processing(source_file.stored_path)
         if not path or (_PDF_PAGE_SCAN_MAX_BYTES > 0 and os.stat(path).st_size > _PDF_PAGE_SCAN_MAX_BYTES):
             return None
-        return locate_passage(path, query, excerpt, page, allow_full_scan=allow_scan)
+        return locate_passage(path, query, excerpt, page, allow_full_scan=allow_scan, accept=accept)
     except (OSError, RuntimeError, ValueError):
         _log.warning("Failed to resolve PDF for citation, file %s", source_file.id, exc_info=True)
         return None
@@ -812,7 +814,8 @@ class VerificationService:
         # candidate, never fetch five remote editions for a single lookup.
         # Find the attested wording on the page. Its literal presence there
         # does not turn the user's different wording into an exact quotation.
-        located = _locate(source_file, excerpt if known else query, excerpt, page, allow_scan=scan)
+        accept = assertion_context if known == "inversion" else None
+        located = _locate(source_file, excerpt if known else query, excerpt, page, allow_scan=scan, accept=accept)
         if located:
             if known and not located.exact:
                 return None
@@ -840,7 +843,7 @@ class VerificationService:
                 parallel = translation.text[slice(*translated.evidence_span)]
                 if _comparable_difference(query, parallel, translated.conflict):
                     conflict = conflict or translated.conflict
-        if known and not supported_context(text, span):
+        if known and not (accept or supported_context)(text, span):
             return None
         author, primary = _provenance(book, chunk, text, span[0], toc)
         author_match = _author_name_matches(payload.attributed_to, author)

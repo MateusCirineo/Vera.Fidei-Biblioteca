@@ -93,6 +93,19 @@ def test_search_is_scoped_to_the_hint_unless_explicitly_expanded(tmp_path):
     assert locate_passage(path, quote, "", None, allow_full_scan=True).page == 5
 
 
+def test_variant_keeps_the_assertion_when_the_pdf_repeats_the_same_words(tmp_path):
+    from services.citation_variants import assertion_context
+    path = make_pdf(tmp_path / "repeated.pdf", [
+        "Diz-se que a alma é imortal se isso se provar.",
+        "A alma é imortal? Portanto, a alma é imortal: creia na verdade.",
+    ])
+    query = "a alma é imortal"
+    found = locate_passage(path, query, query, 1, accept=assertion_context)
+    assert found.page == 2 and found.exact
+    assert found.text[:found.span[0]].endswith("Portanto, ")
+    assert found.text[found.span[1]:].startswith(": creia")
+
+
 def test_same_short_sentence_on_consecutive_pages_stays_on_the_hint(tmp_path):
     path = make_pdf(tmp_path / "repeat.pdf", ["Da paz de Deus.", "De Deus recebemos tudo."])
     found = locate_passage(path, "De Deus", "", 2)

@@ -10,7 +10,7 @@ from functools import lru_cache
 
 import pymupdf
 
-from services.citation_integrity import compare, exact_span, normalize
+from services.citation_integrity import Comparison, SpanFilter, compare, exact_span, normalize
 
 
 @dataclass(frozen=True)
@@ -94,7 +94,7 @@ def _relevant(query: str, evidence: str) -> bool:
     return len(common) >= 2 and len(common) * 4 >= len(terms) * 3
 
 
-def _on_page(pages, toc, number, query, excerpt):
+def _on_page(pages, toc, number, query, excerpt, accept=None):
     # Look behind the boundary for a negator, clitic or hyphenated word.
     # Include the following page only as far as needed for a spanning quote.
     previous = pages.get(number - 1, "")
@@ -106,7 +106,15 @@ def _on_page(pages, toc, number, query, excerpt):
     suffix = "\n" + following[:2 * max(len(query), len(excerpt)) + 160] if following else ""
     window = prefix + current + suffix
     start, end = len(prefix), len(prefix) + len(current)
-    match = compare(query, window)
+    # Reapply the same context rule when moving from the index to the PDF.
+    # A nearby question or conditional may contain the same literal words.
+    if accept:
+        span = exact_span(query, window, accept=accept)
+        if not span:
+            return None
+        match = Comparison(exact_span=span)
+    else:
+        match = compare(query, window)
     # A short phrase in the look-behind is not itself a hit on this page.
     while match.exact_span and match.exact_span[1] <= start:
         cut = match.exact_span[1]
@@ -135,6 +143,7 @@ def _on_page(pages, toc, number, query, excerpt):
 
 def locate_passage(
     path: str, query: str, excerpt: str, page_hint: int | None, *, allow_full_scan: bool = False,
+    accept: SpanFilter | None = None,
 ) -> LocatedPassage | None:
     """Prefer the query, then an actual discrepancy, then the returned excerpt."""
     if not path or not (query or excerpt):
@@ -151,7 +160,7 @@ def locate_passage(
         while True:
             numbers = range(first, min(last, count) + 1)
             for number in sorted(numbers, key=lambda n: abs(n - (hint or 1))):
-                found = _on_page(pages, toc, number, query, excerpt)
+                found = _on_page(pages, toc, number, query, excerpt, accept)
                 if not found or not first <= found.page <= last:
                     continue
                 if found.exact:

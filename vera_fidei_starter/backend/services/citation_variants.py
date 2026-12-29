@@ -56,18 +56,20 @@ def inverted_wording(query: str) -> str | None:
     return None
 
 
-def inversion_span(query: str, text: str) -> tuple[int, int] | None:
-    variant = inverted_wording(query)
-    if not variant or not (span := exact_span(variant, text)):
-        return None
+def assertion_context(text: str, span: tuple[int, int]) -> bool:
     left, right = span
     # Avoid dangling clauses, questions and words cut from another sentence.
     if not re.match(r"\s*(?:$|[.!;:,])", text[right:]):
-        return None
+        return False
     lead = text[max(0, left-60):left].rstrip()
     if lead and not re.search(r"[.!;,?]$|\b(?:portanto|logo|pois)$", lead, re.I):
-        return None
-    return span
+        return False
+    return supported_context(text, span)
+
+
+def inversion_span(query: str, text: str) -> tuple[int, int] | None:
+    variant = inverted_wording(query)
+    return exact_span(variant, text, accept=assertion_context) if variant else None
 
 
 # Keep the two titles and the two roles local to this Gospel event. They
