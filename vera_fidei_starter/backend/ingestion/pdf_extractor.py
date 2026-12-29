@@ -11,6 +11,8 @@ import pdf2image
 import pdfplumber
 import pytesseract
 
+from services.editorial_pages import mark_editorial_pages
+
 DIGITAL_THRESHOLD = 50
 OCR_LANG_FALLBACKS = (
     "lat+eng",
@@ -76,12 +78,13 @@ class PDFExtractor:
         # fallback. If digital fallback has text, use it; otherwise surface the
         # OCR error so ingest status becomes actionable.
         try:
-            return self._extract_ocr(pdf_path)
+            pages = self._extract_ocr(pdf_path)
         except Exception as exc:
             fallback_pages = self._extract_digital(pdf_path)
             if any((page.get("text") or "").strip() for page in fallback_pages):
                 return fallback_pages
             raise RuntimeError(f"OCR failed and digital fallback extracted no text: {exc}") from exc
+        return mark_editorial_pages(pages, pdf_path)
 
     def _is_digital(self, pdf_path: str) -> bool:
         with pdfplumber.open(pdf_path) as pdf:
@@ -167,7 +170,7 @@ class PDFExtractor:
     def _extract_digital(self, pdf_path: str) -> list[dict]:
         poppler_pages = self._extract_digital_poppler(pdf_path)
         if poppler_pages and any((page.get("text") or "").strip() for page in poppler_pages):
-            return poppler_pages
+            return mark_editorial_pages(poppler_pages, pdf_path)
 
         pages = []
         with pdfplumber.open(pdf_path) as pdf:
@@ -178,7 +181,7 @@ class PDFExtractor:
                     "extraction_method": "digital_text",
                     "source_fidelity": "source_text",
                 })
-        return pages
+        return mark_editorial_pages(pages, pdf_path)
 
     def _extract_digital_poppler(self, pdf_path: str) -> list[dict]:
         if not PDFTOTEXT_PATH or not os.path.exists(PDFTOTEXT_PATH):

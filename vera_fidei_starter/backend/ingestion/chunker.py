@@ -21,6 +21,8 @@ class Chunker:
                 "fidelity_score": page.get("fidelity_score", document_meta.get("fidelity_score")),
                 "fidelity_reasons": page.get("fidelity_reasons", document_meta.get("fidelity_reasons")),
             }
+            if page.get("chapter_or_section"):
+                page_meta["chapter_or_section"] = page["chapter_or_section"]
             page_chunks = self._split(
                 page_text,
                 [{"page": page_number, "offset": 0}],

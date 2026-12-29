@@ -176,6 +176,16 @@ class VerificationRegressions(TestCase):
         self.assertEqual(result.status_code, "CONFIRMADA_EXATA")
         self.assertTrue(result.reference.is_primary_source)
 
+    def test_ingested_editorial_page_overrides_generic_outline_only_on_its_page(self):
+        hit = self.source(AUGUSTINE, GRACE, page=15)[0]
+        with self.session() as db:
+            chunk = db.get(Chunk, hit.chunk_id)
+            chunk.chapter_or_section = "Notas"
+            for page, primary in ((15, False), (16, True)):
+                with self.subTest(page=page):
+                    _, actual = vf._provenance(chunk.book, chunk, GRACE, 0, ("Obra",), page=page)
+                    self.assertEqual(actual, primary)
+
     def test_notes_and_reported_speech_are_not_primary_evidence(self):
         for heading, source, quote in [
             ("Notas", "A máxima: Ama e faze o que queres.", "Ama e faze o que queres"),

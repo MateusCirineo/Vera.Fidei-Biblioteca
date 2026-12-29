@@ -161,9 +161,12 @@ def _credit(text: str, start: int) -> str | None:
     return name
 
 
-def _provenance(book, chunk, text: str, start: int, toc: tuple[str, ...] = ()) -> tuple[str | None, bool]:
+def _provenance(book, chunk, text: str, start: int, toc: tuple[str, ...] = (), *,
+                page: int | None = None) -> tuple[str | None, bool]:
     """Identify who owns this passage. A name mentioned in prose is not an attribution."""
-    headings = toc or (chunk.chapter_or_section or "",)
+    headings = toc
+    if page is None or page == chunk.pdf_page:
+        headings = (*headings, chunk.chapter_or_section or "")
     editorial = any(_EDITORIAL_HEADING.match(_normalize_for_search(h)) for h in headings)
     if not toc:
         # Some files have no outline. Their running header can include the author's name.
@@ -891,7 +894,7 @@ class VerificationService:
                     conflict = conflict or translated.conflict
         if accept and not accept(text, span):
             return None
-        author, primary = _provenance(book, chunk, text, span[0], toc)
+        author, primary = _provenance(book, chunk, text, span[0], toc, page=page)
         credit = _credit(text, span[0]) if primary else None
         if credit:
             primary = False
