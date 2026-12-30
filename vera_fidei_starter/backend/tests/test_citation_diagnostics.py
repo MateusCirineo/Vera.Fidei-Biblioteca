@@ -127,6 +127,7 @@ def test_parallel_preserves_negation_across_pages(case):
     result = case.verify(examples.AUGUSTINE, "Podemos amar o que não conhecemos", hits)
     assert result.status_code == "TEXTO_DIVERGENTE"
     assert result.matched_excerpt == "não se pode amar o que não se conhece"
+    assert result.reference.wording_match == "variant"
     assert result.reference.pdf_page == 63 and "negação" in result.explanation
 
 

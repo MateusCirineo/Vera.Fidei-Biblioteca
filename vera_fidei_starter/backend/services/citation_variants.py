@@ -2,7 +2,9 @@
 
 import re
 
-from services.citation_integrity import exact_span, normalize, normalize_with_offsets, quantity, quantity_forms
+from services.citation_integrity import (
+    exact_span, normalize, normalize_with_offsets, predicate_wording, quantity, quantity_forms,
+)
 
 
 def numeric_variants(query: str) -> list[str]:
@@ -57,21 +59,12 @@ def numeric_span(query: str, text: str) -> tuple[int, int] | None:
     return None
 
 
-# Only invert an explicit predicate adjective and an article-led subject.
-# Swapping two nouns or a verb's arguments can reverse the proposition.
-_ADJECTIVES = frozenset("imortal mortal fiel infiel eterno eterna justo justa santo santa".split())
-
-
 def inverted_wording(query: str) -> str | None:
-    words = query.casefold().strip(" .!").split()
-    if len(words) != 4 or not all(word.isalpha() for word in words):
+    printed = predicate_wording(query)
+    if not printed:
         return None
-    a, b, c, d = words
-    if a in _ADJECTIVES and b == "é" and c in {"a", "o"}:
-        return f"{c} {d} é {a}"
-    if a in {"a", "o"} and c == "é" and d in _ADJECTIVES:
-        return f"{d} é {a} {b}"
-    return None
+    a, b, c, d = printed.split()
+    return f"{c} {d} é {a}" if b == "é" else f"{d} é {a} {b}"
 
 
 def assertion_context(text: str, span: tuple[int, int]) -> bool:

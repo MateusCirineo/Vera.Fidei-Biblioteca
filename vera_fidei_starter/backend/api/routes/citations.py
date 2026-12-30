@@ -472,6 +472,11 @@ def export_academic_ref(
         if not entry or entry.user_id != current_user.id:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Entrada não encontrada.")
         ref_data = json.loads(entry.reference_json) if entry.reference_json else {}
+        if entry.status_code in {"REVISAO_NECESSARIA", "NAO_ENCONTRADA"} or ref_data.get("text_basis") == "unverified_index":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Confira a fonte antes de exportar. Esta consulta não tem uma referência verificada.",
+            )
 
     author = entry.author or "Autor desconhecido"
     work = entry.work or "Obra desconhecida"

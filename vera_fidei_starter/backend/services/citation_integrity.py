@@ -35,9 +35,11 @@ _NUMBER_WORD = re.compile(r"(?<=\d)(?=[^\W\d_])")
 _SEPARATORS = re.compile(r"\W+")
 _SENTENCE = re.compile(r"[^.!?;:…]+")
 _PORTUGUESE_E = re.compile(r"\b[eé]\b")
+_ADJECTIVES = frozenset("imortal mortal fiel infiel eterno eterna justo justa santo santa".split())
 _DENIED_REPORT = re.compile(
-    r"\b(?:nao|nunca|jamais) (?:se )?(?:posso|podes|pode|podemos|podeis|podem) "
-    r"(?:dizer|afirmar|admitir) que $"
+    r"\b(?:(?:nao|nunca|jamais) (?:se )?(?:posso|podes|pode|podemos|podeis|podem) "
+    r"(?:dizer|afirmar|admitir)|nao e (?:verdade|verdadeiro|correto)"
+    r"|e (?:falso|incorreto|errado)(?: dizer| afirmar| admitir)?) que $"
 )
 _NEGATION = frozenset(
     "nao nunca nem jamais ninguem nada nenhum nenhuma non ne nemo nullus nihil "
@@ -140,6 +142,8 @@ def _preceding_negation(source: str, normalized: str, offsets: list[int], start:
     # Keep the denial when the match starts at the claim after "que".
     if report := _DENIED_REPORT.search(normalized, left, start):
         pos = report.start()
+        if normalized.startswith("e ", pos) and normalized[:pos].endswith("nao "):
+            return None
     else:
         previous = normalized[left:start].split()
         index = _negator(previous, len(previous))
@@ -154,12 +158,42 @@ def _preceding_negation(source: str, normalized: str, offsets: list[int], start:
     return None
 
 
+def predicate_wording(query: str) -> str | None:
+    """Suggest a copula only for an adjective and an article-led subject."""
+    words = unicodedata.normalize("NFC", query.casefold()).strip(' .!«»“”"').split()
+    if len(words) != 4 or not all(word.isalpha() for word in words):
+        return None
+    a, b, c, d = words
+    if a in _ADJECTIVES and b in {"e", "é"} and c in {"a", "o"}:
+        return f"{a} é {c} {d}"
+    if a in {"a", "o"} and c in {"e", "é"} and d in _ADJECTIVES:
+        # "O justo e fiel" may simply coordinate two adjectives.
+        if c == "e" and b in _ADJECTIVES:
+            return None
+        return f"{a} {b} é {d}"
+    return None
+
+
 def _literal(query: str, text: str, normalized: str, offsets: list[int], raw: str,
              accept: SpanFilter | None = None) -> Comparison | None:
     rejected = None
     start = normalized.find(query)
+    if start < 0:
+        return None
+    # Punctuation around a question cannot turn a conjunction into a verb.
+    # The stricter search/inversion rule still sees the original punctuation.
+    expected = _PORTUGUESE_E.findall(predicate_wording(query) or unicodedata.normalize("NFC", raw.lower()))
+    ambiguous = False
     while start >= 0:
         end = start + len(query)
+        if "é" in expected:
+            # Even an accentless predicate needs a printed verb. Check before
+            # assigning a conflict so a conjunction cannot prove a negation.
+            occurrence = text[slice(*_source_span(text, offsets, start, end))]
+            if expected != _PORTUGUESE_E.findall(unicodedata.normalize("NFC", occurrence.lower())):
+                ambiguous = True
+                start = normalized.find(query, start + 1)
+                continue
         if (start and normalized[start - 1] != " ") or (end < len(normalized) and normalized[end] != " "):
             if rejected is None:
                 left = normalized.rfind(" ", 0, start) + 1
@@ -174,14 +208,6 @@ def _literal(query: str, text: str, normalized: str, offsets: list[int], raw: st
             negator = _preceding_negation(text, normalized, offsets, start)
             if negator is None:
                 span = _source_span(text, offsets, start, end)
-                # In short Portuguese clauses, "corpo mortal e a alma" must
-                # not match "Mortal é a alma" after folding diacritics.
-                if len(query.split()) <= 6:
-                    verbs = _PORTUGUESE_E.findall(unicodedata.normalize("NFC", raw.lower()))
-                    original = unicodedata.normalize("NFC", text[slice(*span)].lower())
-                    if "é" in verbs and verbs != _PORTUGUESE_E.findall(original):
-                        start = normalized.find(query, start + 1)
-                        continue
                 if accept is not None and not accept(text, span):
                     start = normalized.find(query, start + 1)
                     continue
@@ -190,7 +216,8 @@ def _literal(query: str, text: str, normalized: str, offsets: list[int], raw: st
             rejected = Comparison(conflict="negation", evidence_span=span)
         # A rejected substring must not hide a later, independent valid occurrence.
         start = normalized.find(query, start + 1)
-    return rejected
+    # Do not pass the same rejected words to the accent-insensitive similarity check.
+    return rejected or (Comparison() if ambiguous else None)
 
 
 def _polarities(words: list[str], common: set[str]) -> dict[str, set[bool]]:

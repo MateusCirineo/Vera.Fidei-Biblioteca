@@ -12,6 +12,20 @@ import { LONG_REQUEST_TIMEOUT_MS, fetchWithTimeout } from '@/lib/http'
 
 const PLAN_ORDER = ['fiel', 'catequista', 'apologeta', 'patristico', 'magisterio']
 
+const TEXT_BASIS = {
+  visual_transcription: 'Transcrição conferida visualmente na página do PDF.',
+  pdf_text: 'Trecho extraído da camada de texto do PDF.',
+  source_text: 'Texto nativo da edição indexada.',
+  unverified_index: 'Texto do índice sem revisão comprovada. Confira a página da edição antes de citar.',
+}
+
+const WORDING = {
+  literal: 'Correspondência literal com o trecho consultado.',
+  normalized: 'A correspondência exigiu normalização. Para citar, use a grafia da edição.',
+  variant: 'A redação difere da consulta. Compare os trechos antes de citar.',
+  translation: 'A comparação usou a tradução de referência.',
+}
+
 function hasPlan(userPlan: string | undefined, min: string): boolean {
   if (!userPlan) return false
   return PLAN_ORDER.indexOf(userPlan) >= PLAN_ORDER.indexOf(min)
@@ -93,16 +107,17 @@ export default function VerificationResult({
     }
   }
 
-  const sourceLabel =
-    result.reference?.source_label ||
-    result.reference?.edition_label ||
-    result.source_version ||
-    'Acervo indexado do Vera.Fidei'
-  const evidenceCount = [
-    result.reference,
-    result.matched_excerpt,
-    result.matched_translation,
-  ].filter(Boolean).length
+  const canSeeReference = hasPlan(userPlan, 'catequista')
+  const canSeeContext = hasPlan(userPlan, 'apologeta')
+  const reference = canSeeReference ? result.reference : null
+  const translation = canSeeContext ? result.matched_translation : null
+  const sourceLabel = reference?.source_label || reference?.edition_label ||
+    (canSeeReference && result.source_version) || 'Acervo indexado do Vera.Fidei'
+  const basis = reference?.text_basis
+  const wording = reference?.wording_match
+  const needsReview = basis === 'unverified_index' || result.status_code === 'REVISAO_NECESSARIA'
+  const evidenceCount = result.status_code !== 'NAO_ENCONTRADA' && !needsReview && reference &&
+    (result.matched_excerpt?.trim() || translation?.trim()) ? 1 : 0
 
   return (
     <div className="space-y-5">
@@ -129,7 +144,7 @@ export default function VerificationResult({
         </div>
       </section>
 
-      {result.status_code === 'NAO_ENCONTRADA' && result.related_passage && hasPlan(userPlan, 'catequista') && (
+      {result.status_code === 'NAO_ENCONTRADA' && result.related_passage && canSeeReference && (
         <RelatedPassageCard passage={result.related_passage} />
       )}
 
@@ -148,19 +163,28 @@ export default function VerificationResult({
           )}
 
           {/* Reference card */}
-          {result.reference && (
+          {reference && (
             <MatchReferenceCard
-              reference={result.reference}
+              reference={reference}
               quote={result.status_code === 'TEXTO_DIVERGENTE' ? result.matched_excerpt ?? originalQuery : originalQuery}
               fallbackQuote={result.matched_excerpt ?? undefined}
               canOpenPdf={hasPlan(userPlan, 'fiel')}
             />
           )}
+          {reference && (basis || wording || translation) && (
+            <div className="space-y-1 border-l-2 border-dourado/50 pl-3 text-sm leading-relaxed text-texto-secundario">
+              {basis && <p className={needsReview ? 'font-medium text-amber-300' : undefined}>{TEXT_BASIS[basis]}</p>}
+              {wording && !needsReview && <p>{WORDING[wording]}</p>}
+              {(wording === 'translation' || translation) && (
+                <p>A tradução de referência, por si só, não comprova a fidelidade ao original.</p>
+              )}
+            </div>
+          )}
         </>
       )}
 
       {/* Aviso de upgrade quando contexto/tradução estão bloqueados */}
-      {result.status_code !== 'NAO_ENCONTRADA' && !hasPlan(userPlan, 'catequista') && (
+      {result.status_code !== 'NAO_ENCONTRADA' && !canSeeReference && (
         <div className="rounded-lg border border-fundo-borda bg-fundo-card p-4 flex items-start gap-3">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.5} className="w-5 h-5 text-dourado flex-shrink-0 mt-0.5">
             <path strokeLinecap="round" strokeLinejoin="round" d="M12 6v6l4 2m6-2a10 10 0 1 1-20 0 10 10 0 0 1 20 0Z" />
@@ -175,7 +199,7 @@ export default function VerificationResult({
         </div>
       )}
 
-      {result.status_code !== 'NAO_ENCONTRADA' && result.matched_excerpt && !hasPlan(userPlan, 'apologeta') && (
+      {result.status_code !== 'NAO_ENCONTRADA' && result.matched_excerpt && canSeeReference && !canSeeContext && (
         <div className="rounded-lg border border-fundo-borda bg-fundo-card p-4 flex items-start gap-3">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.5} className="w-5 h-5 text-dourado flex-shrink-0 mt-0.5">
             <path strokeLinecap="round" strokeLinejoin="round" d="M16.5 10.5V6.75a4.5 4.5 0 1 0-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 0 0 2.25-2.25v-6.75a2.25 2.25 0 0 0-2.25-2.25H6.75a2.25 2.25 0 0 0-2.25 2.25v6.75a2.25 2.25 0 0 0 2.25 2.25Z" />
@@ -191,24 +215,25 @@ export default function VerificationResult({
       )}
 
       {/* Evidência consultada, inclusive quando a autoria ou o texto divergem. */}
-      {result.status_code !== 'NAO_ENCONTRADA' && result.matched_excerpt && (
+      {result.status_code !== 'NAO_ENCONTRADA' && result.matched_excerpt && canSeeReference && (
         <div className="space-y-3">
           {/* Indicador de fidelidade */}
-          {result.translation_fidelity && result.translation_fidelity !== 'nao_encontrada' && (
+          {canSeeContext && result.translation_fidelity && result.translation_fidelity !== 'nao_encontrada' &&
+            !['TRADUCAO_FIEL', 'TRADUCAO_IMPRECISA'].includes(result.status_code) && (
             <div className={`inline-flex items-center gap-1.5 text-xs font-semibold px-2 py-1 rounded-full ${
               result.translation_fidelity === 'fiel'
                 ? 'bg-green-900/40 text-green-400'
                 : 'bg-amber-900/40 text-amber-400'
             }`}>
-              {result.translation_fidelity === 'fiel' ? 'Tradução fiel' : 'Tradução imprecisa'}
+              {result.translation_fidelity === 'fiel' ? 'Coincide com a tradução consultada' : 'Difere da tradução consultada'}
             </div>
           )}
 
           <div className="rounded-lg border border-fundo-borda bg-fundo-card p-4 space-y-2">
             <p className="text-xs font-semibold uppercase tracking-wider text-texto-terciario">
-              Trecho da fonte{result.original_language ? ` (${formatLanguage(result.original_language)})` : ''}
+              {needsReview ? 'Trecho do índice' : 'Trecho da fonte'}{result.original_language ? ` (${formatLanguage(result.original_language)})` : ''}
             </p>
-            {result.context_before && (
+            {canSeeContext && result.context_before && (
               <p className="text-xs text-texto-terciario leading-relaxed">
                 {result.context_before}
               </p>
@@ -216,7 +241,7 @@ export default function VerificationResult({
             <blockquote className="border-l-2 border-dourado pl-3 text-sm text-texto leading-relaxed italic">
               {result.matched_excerpt}
             </blockquote>
-            {result.context_after && (
+            {canSeeContext && result.context_after && (
               <p className="text-xs text-texto-terciario leading-relaxed">
                 {result.context_after}
               </p>
@@ -224,7 +249,7 @@ export default function VerificationResult({
           </div>
 
           {/* Bloco tradução PT */}
-          {result.matched_translation && (
+          {translation && (
             <div className="rounded-lg border border-fundo-borda bg-fundo-card p-4 space-y-2">
               <p className="text-xs font-semibold uppercase tracking-wider text-texto-terciario">
                 Tradução de referência ({formatLanguage(result.translation_language) || 'português'})
@@ -235,12 +260,12 @@ export default function VerificationResult({
                 )}
               </p>
               <blockquote className="border-l-2 border-dourado/50 pl-3 text-sm text-texto-secundario leading-relaxed">
-                {result.matched_translation}
+                {translation}
               </blockquote>
             </div>
           )}
 
-          {result.variant_analysis && (
+          {canSeeContext && result.variant_analysis && (
             <div className="rounded-lg border border-fundo-borda bg-fundo-card p-4 space-y-2">
               <p className="text-xs font-semibold uppercase tracking-wider text-texto-terciario">
                 Análise de tradução e variação textual
@@ -266,7 +291,7 @@ export default function VerificationResult({
       )}
 
       {/* Exportação acadêmica (plano catequista+) */}
-      {result.status_code !== 'NAO_ENCONTRADA' && result.history_id && hasPlan(userPlan, 'catequista') && (
+      {result.status_code !== 'NAO_ENCONTRADA' && !needsReview && result.history_id && canSeeReference && (
         <div className="rounded-lg border border-fundo-borda bg-fundo-card p-4">
           <p className="text-xs font-semibold uppercase tracking-wide text-dourado">
             Exportar referência acadêmica
@@ -298,7 +323,7 @@ export default function VerificationResult({
       )}
 
       {/* Teaser de exportação para quem não tem o plano */}
-      {result.status_code !== 'NAO_ENCONTRADA' && result.history_id && !hasPlan(userPlan, 'catequista') && (
+      {result.status_code !== 'NAO_ENCONTRADA' && !needsReview && result.history_id && !canSeeReference && (
         <div className="rounded-lg border border-fundo-borda bg-fundo-card p-4 flex items-start gap-3">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.5} className="w-5 h-5 text-dourado flex-shrink-0 mt-0.5">
             <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5M16.5 12 12 16.5m0 0L7.5 12m4.5 4.5V3" />

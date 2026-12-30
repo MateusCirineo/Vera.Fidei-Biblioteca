@@ -47,12 +47,17 @@ const config: Record<
   TRADUCAO_FIEL: {
     bg: 'bg-green-900/40',
     text: 'text-green-300',
-    label: 'Tradução fiel',
+    label: 'Coincide com a tradução consultada',
   },
   TRADUCAO_IMPRECISA: {
     bg: 'bg-amber-900/40',
     text: 'text-amber-300',
     label: 'Tradução imprecisa',
+  },
+  REVISAO_NECESSARIA: {
+    bg: 'bg-amber-900/40',
+    text: 'text-amber-300',
+    label: 'Revisão necessária',
   },
   PARAFRASE_PLAUSIVEL: {
     bg: 'bg-orange-900/40',

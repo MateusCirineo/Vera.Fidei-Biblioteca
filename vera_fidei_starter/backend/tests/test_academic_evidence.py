@@ -1,0 +1,166 @@
+"""A quotation must be continuous, attributable and traceable to a source."""
+
+import pytest
+import test_verification_regressions as examples
+
+from services import verification_service as vf
+
+
+WRITER = examples.AUGUSTINE
+CLAIM = "A concórdia entre os irmãos é uma virtude"
+BEGIN, END = "Considerai com reverência", "os ensinamentos do mestre"
+
+
+@pytest.fixture
+def case():
+    harness = examples.VerificationRegressions()
+    harness.setUp()
+    try:
+        yield harness
+    finally:
+        harness.doCleanups()
+
+
+@pytest.mark.parametrize("column,value", [
+    ("sequence_index", 5), ("pdf_page", 99), ("pdf_page", 5),
+    ("chunk_author", examples.CYPRIAN), ("chapter_or_section", "Notas"),
+])
+def test_separate_fragments_cannot_manufacture_a_quote(case, column, value):
+    hits = case.source(WRITER, BEGIN, END + ".", page=10)
+    with case.session.begin() as db:
+        setattr(db.get(vf.Chunk, hits[1].chunk_id), column, value)
+    result = case.verify(WRITER, BEGIN + " " + END, hits)
+    case.assert_unsupported(result)
+    assert result.matched_excerpt is None
+
+
+def test_neighbor_credit_does_not_leak_into_valid_context(case):
+    hits = case.source(WRITER, "Segundo Santo Ambrósio: “", CLAIM + ".", page=10)
+    with case.session.begin() as db:
+        db.get(vf.Chunk, hits[0].chunk_id).chunk_author = examples.CYPRIAN
+    result = case.verify(WRITER, CLAIM, hits)
+    assert result.status_code == "CONFIRMADA_EXATA"
+    assert result.context_before is None
+    assert result.reference.pdf_page == 11
+
+
+def test_adjacent_pages_can_still_form_a_continuous_passage(case):
+    hits = case.source(WRITER, BEGIN, END + ".", page=10)
+    result = case.verify(WRITER, BEGIN + " " + END, hits[1:])
+    assert result.status_code == "CONFIRMADA_EXATA"
+    assert result.reference.pdf_page == 10
+    assert result.reference.text_basis == "source_text"
+    assert result.reference.wording_match == "literal"
+
+
+@pytest.mark.parametrize("lead", ["Não é verdade que ", "É falso dizer que ", "É incorreto afirmar que "])
+def test_express_denial_cannot_be_quoted_as_an_assertion(case, lead):
+    hits = case.source(WRITER, lead + CLAIM.lower() + ".")
+    result = case.verify(WRITER, CLAIM, hits)
+    assert result.status_code == "TEXTO_DIVERGENTE"
+    assert result.matched_excerpt.startswith(lead)
+    assert result.reference.wording_match == "variant"
+
+
+@pytest.mark.parametrize("lead", ["Disse Santo Ambrósio que ", "Afirmou Santo Ambrósio que "])
+def test_indirect_speech_with_verb_before_name(case, lead):
+    result = case.verify(WRITER, CLAIM, case.source(WRITER, lead + CLAIM.lower() + "."))
+    assert result.status_code == "CITADA_EM_TEXTO_SECUNDARIO"
+    assert not result.author and not result.reference.is_primary_source
+    assert "Ambrósio" in result.explanation
+
+
+def test_real_sentence_after_earlier_denial_keeps_its_credit(case):
+    text = "É falso dizer que não há esperança. " + CLAIM + "."
+    assert case.verify(WRITER, CLAIM, case.source(WRITER, text)).status_code == "CONFIRMADA_EXATA"
+
+
+def test_normalized_match_preserves_the_edition_and_discloses_the_difference(case):
+    plain = "A concordia entre os irmaos e uma virtude"
+    result = case.verify(WRITER, plain, case.source(WRITER, CLAIM + "."))
+    assert result.reference.wording_match == "normalized"
+    assert result.matched_excerpt == CLAIM and "grafia" in result.explanation
+
+
+def test_index_only_never_yields_a_verified_reference_or_excerpt(case):
+    hits = case.source(WRITER, CLAIM + ".", page=33)
+    with case.session.begin() as db:
+        db.get(vf.Chunk, hits[0].chunk_id).source_fidelity = "unverified"
+    result = case.verify(WRITER, CLAIM, hits)
+    assert result.status_code == "REVISAO_NECESSARIA"
+    assert result.reference.text_basis == "unverified_index"
+    assert result.reference.pdf_page == 33 and not result.author and not result.matched_excerpt
+    assert result.confidence != "Alta"
+
+
+def test_weak_first_hit_cannot_outrank_a_verified_source(case):
+    weak = case.source(WRITER, CLAIM + ".", page=33)
+    strong = case.source(WRITER, CLAIM + ".", page=34)
+    with case.session.begin() as db:
+        db.get(vf.Chunk, weak[0].chunk_id).source_fidelity = "unverified"
+    result = case.verify(WRITER, CLAIM, weak + strong)
+    assert result.status_code == "CONFIRMADA_EXATA" and result.reference.pdf_page == 34
+
+
+def test_translation_only_claim_cannot_certify_the_source_language(case):
+    hits = case.source(WRITER, "Concordia inter fratres virtus est.", translation=CLAIM)
+    result = case.verify(WRITER, CLAIM, hits)
+    assert result.status_code == "TRADUCAO_FIEL"
+    assert result.reference.wording_match == "translation"
+    assert "tradução" in result.explanation and "original" in result.explanation
+    assert result.confidence != "Alta"
+
+
+def test_translation_with_an_extra_condition_is_not_a_literal_parallel(case):
+    saved = "A concórdia entre os irmãos é uma virtude que merece louvor e atenção em todas as comunidades."
+    altered = saved.replace("é uma", "às vezes é uma")
+    assert vf._translation_fidelity(altered, saved) != "fiel"
+
+
+def test_an_unverified_hit_does_not_end_the_search_for_supported_text(case):
+    weak = case.source(WRITER, CLAIM + ".", page=33)
+    strong = case.source(WRITER, CLAIM + ".", page=34)
+    with case.session.begin() as db:
+        db.get(vf.Chunk, weak[0].chunk_id).source_fidelity = "unverified"
+    case.service.text_search.search.side_effect = lambda q, **kw: strong if kw["phrase_only"] else weak
+    result = case.verify(WRITER, CLAIM, weak)
+    assert result.status_code == "CONFIRMADA_EXATA" and result.reference.pdf_page == 34
+
+
+def test_denial_at_end_of_previous_pdf_page_stays_attached(tmp_path):
+    from test_citation_pages import make_pdf
+
+    path = make_pdf(tmp_path / "denial.pdf", ["Antes de tudo, é falso dizer que", CLAIM.lower() + "."])
+    hit = vf.locate_passage(path, CLAIM, "", 2)
+    assert hit and hit.conflict == "negation" and not hit.exact and hit.page == 1
+
+
+def test_automatic_language_is_reproducible_without_a_global_seed(monkeypatch):
+    monkeypatch.setattr(vf.DetectorFactory, "seed", None)
+    assert vf._language_factory().seed == 0
+    assert len({vf._detect_language("A alma e mortal") for _ in range(10)}) == 1
+    assert vf.DetectorFactory.seed is None
+    assert vf._detect_language(CLAIM, "es") == "es"
+
+
+@pytest.mark.parametrize("code,basis", [
+    ("REVISAO_NECESSARIA", None), ("AUTORIA_DIVERGENTE", "unverified_index"), ("NAO_ENCONTRADA", None),
+])
+def test_academic_exports_reject_inconclusive_index_entries(code, basis):
+    import json
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    from fastapi import HTTPException
+
+    with patch.object(vf, "VerificationService"):
+        from api.routes import citations
+    entry = SimpleNamespace(user_id=1, status_code=code, reference_json=json.dumps({"text_basis": basis}),
+                            author=None, work=None)
+    with patch.object(citations, "SessionLocal") as session:
+        session.return_value.__enter__.return_value.get.return_value = entry
+        with pytest.raises(HTTPException) as error:
+            citations.export_academic_ref(1, "bibtex", SimpleNamespace(id=1))
+        assert error.value.status_code == 409
+        entry.status_code = "CONFIRMADA_EXATA"
+        entry.reference_json = "{}"  # Historical references have no text_basis.
+        assert citations.export_academic_ref(1, "bibtex", SimpleNamespace(id=1)).status_code == 200

@@ -109,8 +109,9 @@ def _on_page(pages, toc, number, query, excerpt, accept=None):
     previous = pages.get(number - 1, "")
     current = pages[number]
     following = pages.get(number + 1, "")
-    tokens = previous.rsplit(None, 2)
-    tail = previous[len(tokens[0]):] if len(tokens) == 3 else previous
+    # Preserve multi-word denials such as "não se pode afirmar que".
+    tokens = previous.rsplit(None, 8)
+    tail = previous[len(tokens[0]):] if len(tokens) == 9 else previous
     prefix = tail + "\n" if previous else ""
     suffix = "\n" + following[:2 * max(len(query), len(excerpt)) + 160] if following else ""
     window = prefix + current + suffix

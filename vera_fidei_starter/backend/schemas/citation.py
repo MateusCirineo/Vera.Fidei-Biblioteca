@@ -11,7 +11,7 @@ class VerifyCitationRequest(BaseModel):
 
 
 class MatchReference(BaseModel):
-    """Localização exata do trecho na fonte primária."""
+    """Proveniência da ocorrência, inclusive em fontes secundárias."""
     collection: str
     volume: int | None = None
     column_start: int | None = None
@@ -28,6 +28,8 @@ class MatchReference(BaseModel):
     is_primary_source: bool = True
     # Navegação no PDF
     pdf_file_id: int | None = None
+    text_basis: Literal["visual_transcription", "pdf_text", "source_text", "unverified_index"] | None = None
+    wording_match: Literal["literal", "normalized", "variant", "translation"] | None = None
 
 
 class VerificationUsage(BaseModel):

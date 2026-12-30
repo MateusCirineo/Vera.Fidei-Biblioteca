@@ -8,6 +8,8 @@ from elasticsearch import Elasticsearch
 from elasticsearch.helpers import bulk
 
 from core.config import settings
+from services.citation_integrity import content_terms, quantity
+from services.citation_variants import call_quantity
 
 ES_INDEX = "vera_fidei_chunks"
 
@@ -224,6 +226,54 @@ def _tokens(text: str) -> list[str]:
     return _TOKEN_RE.findall(_strip_accents(text))
 
 
+def _verification_anchor(query: str) -> dict | None:
+    """Nominate one nearby reading for comparison, never for literal display."""
+    if not query.isascii():
+        return None
+    words = _tokens(query)
+    if not 4 <= len(words) <= 16 or len(content_terms(words)) < 3:
+        return None
+
+    gap = 0
+    if any(quantity(word) is not None for word in words):
+        # Mirror call_span's specific reference to the Twelve. Never omit a
+        # quantity or treat a neighbouring word as the disputed number.
+        if call_quantity(query) in (None, "12"):
+            return None
+        anchor = _accent_phrase(query)
+        if anchor:
+            anchor["span_near"]["boost"] = 0.1
+            anchor["span_near"]["clauses"][-2] = {"span_or": {"clauses": [
+                {"span_term": {"text": "doze"}}, {"span_term": {"text": "12"}},
+            ]}}
+        return anchor
+    elif words[0] == "nao" and words[1].endswith(("eis", "ais")):
+        # Affirmative imperatives can change endings. Keep the full shared tail.
+        words = words[2:]
+        if len(content_terms(words)) < 3:
+            return None
+    elif "nao" in words:
+        # Keep the common lead and both coordinated objects of "X e não Y".
+        i = words.index("nao")
+        prep = {"de", "do", "da", "dos", "das"}
+        if i < 4 or i + 2 >= len(words) or words[i-1] != "e" or words[i+1] not in prep:
+            return None
+        pivot = next((j for j in range(i-3, 0, -1) if words[j] in prep), None)
+        if pivot is None:
+            return None
+        words = words[:pivot] + words[i+1:] + ["e", "nao"] + words[pivot:i-1]
+    elif len(words) >= 7 and words[1] == "e" and words[2] in {"a", "o", "as", "os"}:
+        # One possible predicate in a long clause. Leave other conjunctions intact.
+        words[1] = "é"
+    else:
+        # Mirror the ordinary phrase query's one-word allowance (e.g. a negator).
+        gap = 1
+    anchor = _accent_phrase(" ".join(words))
+    if anchor:
+        anchor["span_near"].update(slop=gap, boost=0.1)
+    return anchor
+
+
 def _contains_token_sequence(haystack: list[str], needle: list[str]) -> bool:
     if not needle or len(needle) > len(haystack):
         return False
@@ -438,6 +488,8 @@ class TextSearchClient:
             ]}}
             if legacy := _accent_phrase(query):
                 required["dis_max"]["queries"].append(legacy)
+                if anchor := _verification_anchor(query):
+                    required["dis_max"]["queries"].append(anchor)
         body = {
             "query": {
                 "bool": {

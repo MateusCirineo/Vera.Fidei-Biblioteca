@@ -1,4 +1,6 @@
 export interface MatchReference {
+  text_basis?: 'visual_transcription' | 'pdf_text' | 'source_text' | 'unverified_index' | null
+  wording_match?: 'literal' | 'normalized' | 'variant' | 'translation' | null
   collection: string
   volume: number | null
   column_start: number | null
@@ -40,6 +42,7 @@ export type StatusCode =
   | 'CORRESPONDENCIA_FORTE'
   | 'TRADUCAO_FIEL'
   | 'TRADUCAO_IMPRECISA'
+  | 'REVISAO_NECESSARIA'
   | 'PARAFRASE_PLAUSIVEL'
   | 'NAO_ENCONTRADA'
 

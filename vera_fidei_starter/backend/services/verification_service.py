@@ -4,14 +4,16 @@ import os
 import re
 from dataclasses import dataclass
 from difflib import SequenceMatcher
+from functools import lru_cache
 
 import pymupdf
-from langdetect import detect, LangDetectException
+from langdetect import LangDetectException
+from langdetect.detector_factory import DetectorFactory, PROFILES_DIRECTORY
 from sqlalchemy import or_
 
 from services.citation_integrity import (
     Comparison, compare, content_terms, exact_span, imperative_contrast, numbered_note_lead, quantity,
-    normalize as _normalize_for_search,
+    normalize as _normalize_for_search, predicate_wording,
     normalize_with_offsets as _normalize_for_search_with_offsets,
 )
 from services.citation_pages import locate_passage
@@ -50,6 +52,15 @@ from utils.author_detection import (
 _log = logging.getLogger(__name__)
 
 
+@lru_cache(maxsize=1)
+def _language_factory() -> DetectorFactory:
+    # A fresh detector per request, with reproducible choices even on short quotations.
+    factory = DetectorFactory()
+    factory.load_profile(PROFILES_DIRECTORY)
+    factory.set_seed(0)
+    return factory
+
+
 def _detect_language(text: str, hint: str | None = None) -> str:
     """
     Detecta o idioma da query.
@@ -65,7 +76,9 @@ def _detect_language(text: str, hint: str | None = None) -> str:
     if detect_latin_heuristic(text):
         return "la"
     try:
-        return detect(text)
+        detector = _language_factory().create()
+        detector.append(text)
+        return detector.detect()
     except LangDetectException:
         return "unknown"
 
@@ -217,7 +230,8 @@ _OPINION = re.compile(
     r"(?: sobre [^A-ZÀ-ÖØ-Þ,]{1,120})?(?:, (?:tema|assunto|questão) que [^A-ZÀ-ÖØ-Þ,]{1,100})?"
     r", (?:dizendo|afirmando|defendendo|sustentando) que)"
     rf"|\b({_NAME})\]?, (?:o qual|a qual),? (?:\w+ndo [^A-ZÀ-ÖØ-Þ,]{{1,180}}, )?"
-    r"(?:nos )?(?:mostrou|demonstrou|afirmou|sustentou) que)$"
+    r"(?:nos )?(?:mostrou|demonstrou|afirmou|sustentou) que"
+    rf"|(?:^|, )(?i:disse|afirmou|escreveu|ensinou|sustentou|diz|afirma|escreve) ({_NAME}) que)$"
 )
 
 
@@ -229,7 +243,7 @@ def _reported_opinion(text: str, start: int) -> str | None:
     match = _OPINION.search(" ".join(clause.split()))
     if not match or _speech(text, start)[0]:
         return None
-    name = match[1] or match[2] or match[3]
+    name = next(value for value in match.groups() if value)
     if name.casefold() in {"ele", "ela", "eu", "ninguém", "alguém", "quem", "este", "esta"}:
         return None
     if _is_work(name) or _collective(name):
@@ -516,8 +530,8 @@ def _translation_fidelity(query: str, reference: str) -> str:
     if not terms:
         return "nao_encontrada"
     coverage = len(terms.intersection(source)) / len(terms)
-    if coverage >= 0.85 and _wording_similarity(query, reference[start:end]) >= 0.78:
-        return "fiel"
+    # A high fraction of shared words cannot verify a qualification or omission.
+    # Only the contiguous comparison above warrants a match to the translation.
     return "imprecisa" if coverage >= 0.4 else "nao_encontrada"
 
 
@@ -534,34 +548,17 @@ def _variant_analysis(
     if status_code == "NAO_ENCONTRADA":
         return None
     if exact_match:
-        return (
-            "Correspondencia literal ou praticamente literal: o texto informado "
-            "aparece na fonte com variacoes normais de OCR, pontuacao ou quebra de pagina."
-        )
+        return "A redação foi localizada na edição consultada."
     if translation_fidelity == "fiel":
-        return (
-            "Variacao de traducao aceitavel: a formulacao nao e identica, mas os "
-            "termos centrais estao preservados no trecho localizado."
-        )
+        return "A formulação aparece na tradução disponível no acervo."
     if known_paraphrase_score >= 0.80:
-        return (
-            "Parafrase conceitual localizada: a frase curta nao aparece como "
-            "citacao literal, mas resume uma tese encontrada em trecho especifico "
-            "da obra indexada."
-        )
+        return "A edição contém uma variante. Use a redação da fonte para citar entre aspas."
     if lexical_anchor >= 0.45:
-        return (
-            "Parafrase proxima: ha ancoragem real na fonte, mas a frase foi "
-            "reformulada e deve ser citada com cuidado."
-        )
+        return "Há palavras em comum com a passagem. Confira o sentido antes de usá-la como paráfrase."
     if translation_fidelity == "imprecisa":
-        return (
-            "Traducao ou formulacao imprecisa: parte do vocabulario existe na "
-            "fonte, mas a frase introduz diferencas relevantes."
-        )
+        return "A formulação diverge da tradução disponível no acervo."
     return (
-        "Correspondencia fraca: o sistema encontrou relacao tematica, mas nao "
-        "base suficiente para tratar a frase como citacao textual."
+        "A semelhança temática é insuficiente para fundamentar uma citação textual."
     )
 
 
@@ -737,6 +734,27 @@ def _extract_matching_excerpt(query: str, chunk_text: str) -> str:
     return chunk_text[start:end].strip()
 
 
+def _adjacent(left: Chunk, right: Chunk) -> bool:
+    if not (left.text or "").strip() or not (right.text or "").strip():
+        return False
+    if left.sequence_index is None or right.sequence_index is None:
+        if left.sequence_index != right.sequence_index or right.id != left.id + 1:
+            return False
+    elif right.sequence_index != left.sequence_index + 1:
+        return False
+    return (left.pdf_page is None or right.pdf_page is None
+            or right.pdf_page - left.pdf_page in {0, 1})
+
+
+def _same_attribution(left: Chunk, right: Chunk) -> bool:
+    a, b = left.chunk_author, right.chunk_author
+    if a and b and a != b and not _author_name_matches(a, b):
+        return False
+    sections = [_normalize_for_search(row.chapter_or_section or "", keep_numbers=True)
+                for row in (left, right)]
+    return bool(_EDITORIAL_HEADING.match(sections[0])) == bool(_EDITORIAL_HEADING.match(sections[1]))
+
+
 def _chunk_window_text(db, chunk: Chunk, before: int = 1, after: int = 2, *, owners=None) -> str:
     index = Chunk.sequence_index if chunk.sequence_index is not None else Chunk.id
     current = chunk.sequence_index if chunk.sequence_index is not None else chunk.id
@@ -748,10 +766,13 @@ def _chunk_window_text(db, chunk: Chunk, before: int = 1, after: int = 2, *, own
     # Stop at the scan boundary. Removing a middle chunk and joining both
     # sides could manufacture a continuous quotation or omit a negation.
     for neighbors in (previous, following):
+        last = chunk
         for i, item in enumerate(neighbors):
-            if _requires_transcription(item):
+            left, right = (item, last) if neighbors is previous else (last, item)
+            if _requires_transcription(item) or not _adjacent(left, right):
                 del neighbors[i:]
                 break
+            last = item
     parts = []
     offset = 0
     for item in [*reversed(previous), chunk, *following]:
@@ -790,6 +811,7 @@ class _Evidence:
     anchor: float
     confirmed_page: bool
     credit: str | None = None
+    text_basis: str = "source_text"
 
     @property
     def excerpt(self):
@@ -809,6 +831,8 @@ class _Evidence:
             priority = 2
         else:
             priority = 1 if self.fidelity == "imprecisa" else 0
+        if priority and self.text_basis == "unverified_index":
+            priority = 0.5
         return priority, bool(self.credit), self.confirmed_page, self.anchor, self.similarity, self.score, -self.chunk.id
 
 
@@ -1155,6 +1179,21 @@ class VerificationService:
         contributing = [row for left, right, row in owners if span and left < span[1] and right > span[0]]
         if contributing:
             chunk = contributing[0]
+            # The match may be entirely in a neighboring author's chapter.
+            # Do not join voices or let a nearby credit leak into its context.
+            if any(not _same_attribution(chunk, row) for row in contributing[1:]):
+                return None
+            left, right = 0, len(text)
+            for begin, end, row in owners:
+                if not _same_attribution(chunk, row):
+                    if end <= span[0]:
+                        left = end
+                    elif begin >= span[1]:
+                        right = begin
+                        break
+            if left or right != len(text):
+                text = text[left:right]
+                span = span[0] - left, span[1] - left
         translation = db.query(Translation).filter(
             Translation.chunk_id == chunk.id, Translation.language == "pt",
         ).first() if not reviewed and len(contributing) <= 1 else None
@@ -1235,11 +1274,20 @@ class VerificationService:
         score = self.scorer.combine(text_score, semantic_score, author_match)
         anchor = _lexical_anchor(query, excerpt, translation.text if translation and fidelity == "fiel" else None)
         similarity = 1.0 if exact else _wording_similarity(query, excerpt)
+        if reviewed or (chunk.source_fidelity == "verified"
+                        and getattr(chunk, "extraction_method", None) == "visual_transcription"):
+            basis = "visual_transcription"
+        elif located:
+            basis = "pdf_text"
+        elif all(row.source_fidelity in PUBLIC_SOURCE_FIDELITIES for row in contributing or [chunk]):
+            basis = "source_text"
+        else:
+            basis = "unverified_index"
         return _Evidence(
             chunk, book, source_file, text, span, page, toc, exact, conflict,
             translation, fidelity, author, primary, author_match, score,
             known,
-            similarity, anchor, reviewed or bool(located), credit,
+            similarity, anchor, reviewed or bool(located), credit, basis,
         )
 
     @staticmethod
@@ -1391,6 +1439,7 @@ class VerificationService:
                 return result
             return parallel.model_copy(update={
                 "status_code": "TEXTO_DIVERGENTE", "label": "Texto divergente", "confidence": "Baixa",
+                "reference": ref.model_copy(update={"wording_match": "variant"}),
                 "explanation": "A fonte diz “não se pode”. A consulta retira essa negação e mantém "
                                "apenas a segunda. Isso muda o sentido da passagem.",
                 "variant_analysis": "A afirmação consultada difere da construção impessoal negativa da fonte.",
@@ -1499,7 +1548,18 @@ class VerificationService:
 
     def verify(self, payload: VerifyCitationRequest) -> VerifyCitationResponse:
         language = _detect_language(payload.quote, hint=payload.language)
+        predicate = predicate_wording(payload.quote) if not payload.language or language == "pt" else None
+        if predicate:
+            language = "pt"
         seen = set()
+        pending = None
+
+        def resolved(response):
+            nonlocal pending
+            if response.status_code == "REVISAO_NECESSARIA":
+                pending = pending or response
+                return False
+            return response.status_code != "NAO_ENCONTRADA"
 
         def lexical(phrase, *, phrase_only=False):
             return {hit.chunk_id: hit.score for hit in self.text_search.search(
@@ -1517,11 +1577,11 @@ class VerificationService:
                 raise AcervoSearchUnavailable("Semantic verification unavailable") from exc
 
         try:
-            textual = lexical(payload.quote)
+            textual = lexical(predicate or payload.quote)
             ran_semantic = _ALWAYS_RUN_SEMANTIC or not textual
             related = semantic() if ran_semantic else {}
             result = self._evaluate(payload, language, textual, related, seen=seen)
-            if result.status_code != "NAO_ENCONTRADA":
+            if resolved(result):
                 return self._review_author(payload, language, result)
 
             # Even a full page of lexical hits may contain no usable evidence.
@@ -1535,23 +1595,23 @@ class VerificationService:
                 extra = lexical(hint, phrase_only=hint == inverted_wording(payload.quote))
                 if extra:
                     result = self._evaluate(payload, language, extra, {}, seen=seen)
-                    if result.status_code != "NAO_ENCONTRADA":
+                    if resolved(result):
                         return self._review_author(payload, language, result)
             # A short quotation embedded in a long page can rank below many
             # unrelated word matches. Proximity nominates candidates only.
             if 2 <= len(original.split()) <= 64:
-                extra = lexical(payload.quote, phrase_only=True)
+                extra = lexical(predicate or payload.quote, phrase_only=True)
                 if extra:
                     result = self._evaluate(payload, language, extra, {}, seen=seen)
-                    if result.status_code != "NAO_ENCONTRADA":
+                    if resolved(result):
                         return self._review_author(payload, language, result)
             if not ran_semantic:
                 extra = semantic()
                 if extra:
                     result = self._evaluate(payload, language, {}, extra, seen=seen)
-                    if result.status_code != "NAO_ENCONTRADA":
+                    if resolved(result):
                         return self._review_author(payload, language, result)
-            return self._diagnose_missing(payload, language, result, seen=seen)
+            return pending or self._diagnose_missing(payload, language, result, seen=seen)
         except AcervoSearchUnavailable:
             return VerifyCitationResponse(
                 status_code="BUSCA_INDISPONIVEL", label="Busca indisponível", confidence="Nenhuma",
@@ -1564,7 +1624,8 @@ class VerificationService:
             chunks = self._candidate_chunks(db, payload.attributed_to, language, textual, semantic)
             for index, chunk in enumerate(chunks):
                 if index >= 10 or (index >= 5 and any(
-                    hit.exact and hit.primary and hit.author_match for hit in candidates
+                    hit.exact and hit.primary and hit.author_match and hit.text_basis != "unverified_index"
+                    for hit in candidates
                 )):
                     break
                 chunk_id = chunk.id
@@ -1598,6 +1659,19 @@ class VerificationService:
             lexical_anchor=hit.anchor, intrusion_score=intrusion,
             ocr_similarity=hit.similarity, known_paraphrase_score=float(bool(hit.known)),
         )
+        if hit.text_basis == "unverified_index" and result.code in {
+            "CONFIRMADA_EXATA", "TRADUCAO_FIEL", "PARAFRASE_PLAUSIVEL",
+        } and not hit.conflict and hit.primary and hit.author_match:
+            return VerifyCitationResponse(
+                status_code="REVISAO_NECESSARIA", label="Revisão necessária", confidence="Baixa",
+                work=hit.book.title, reference=MatchReference(
+                    collection=hit.book.collection or "", pdf_file_id=hit.chunk.book_file_id,
+                    pdf_page=hit.page, edition_label=hit.book.edition_label,
+                    language=hit.book.language, is_primary_source=hit.primary, text_basis=hit.text_basis,
+                ),
+                explanation="Só o índice indica essa passagem. Confira a redação, o contexto e a autoria "
+                            "na edição antes de citar. Não foi possível validar o trecho na fonte.",
+            )
         if hit.conflict:
             result = ClassificationResult("TEXTO_DIVERGENTE", "Texto divergente", "Baixa")
             variant = _difference_detail(payload.quote, hit.excerpt, hit.conflict)
@@ -1635,6 +1709,14 @@ class VerificationService:
                 explanation = "A referência disponível não permite confirmar a autoria solicitada."
             variant = ("A redação encontrada é uma variante. A fonte não confirma a autoria solicitada."
                        if hit.known else "A localização do texto e a identificação do autor são verificações distintas.")
+        elif result.code == "TRADUCAO_FIEL":
+            result = ClassificationResult(result.code, "Coincide com a tradução consultada", "Média")
+            explanation = ("A frase aparece na tradução de referência. A comparação com essa versão "
+                           "não verifica, por si só, a fidelidade ao texto no idioma original.")
+            variant = "Confira o tradutor, a edição e a passagem correspondente no original."
+        elif result.code == "TRADUCAO_IMPRECISA":
+            explanation = "A frase difere da tradução consultada. Confira ambas as redações e o original."
+            variant = "Essa divergência, por si só, não permite julgar a qualidade da tradução."
         elif hit.known == "inversion":
             explanation = "Encontrei uma variante com a ordem das palavras invertida."
             variant = "Para citar literalmente, siga a ordem das palavras da edição."
@@ -1655,6 +1737,19 @@ class VerificationService:
             )
 
         chunk, book, file = hit.chunk, hit.book, hit.source_file
+        wording = "variant"
+        if hit.exact:
+            query = normalize_literal(payload.quote).strip(' .!…“”«»"')
+            wording = "literal" if query == normalize_literal(hit.excerpt) else "normalized"
+            if wording == "normalized":
+                if result.code == "CONFIRMADA_EXATA":
+                    explanation = ("Localizei a passagem após normalizar a escrita. "
+                                   "Para citar literalmente, preserve a grafia e a pontuação da edição.")
+                    variant = "A redação digitada e a da fonte têm diferenças de escrita."
+                else:
+                    explanation += " Para citar literalmente, preserve a grafia da edição."
+        elif hit.fidelity in {"fiel", "imprecisa"} and not hit.known:
+            wording = "translation"
         start, end = hit.span
         before = " ".join(hit.text[:start].split())[-600:]
         after = " ".join(hit.text[end:].split())[:600]
@@ -1672,6 +1767,7 @@ class VerificationService:
             author=hit.author if hit.primary else None, work=book.title,
             reference=MatchReference(
                 collection=book.collection or "", volume=chunk.volume,
+                text_basis=hit.text_basis, wording_match=wording,
                 column_start=None if moved else chunk.column_start or None,
                 column_end=None if moved else chunk.column_end or None,
                 chapter_or_section=" › ".join(hit.toc) or (None if moved else chunk.chapter_or_section),
