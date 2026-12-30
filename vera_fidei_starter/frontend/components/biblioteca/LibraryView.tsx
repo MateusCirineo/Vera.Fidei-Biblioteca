@@ -1510,7 +1510,7 @@ export default function LibraryView({
       )}
 
       {searchMode === 'catalogo' && hasFocusedCatalog && (
-        <section className="space-y-3">
+        <section className="scroll-mt-14 space-y-3">
           <div className="flex items-center justify-between gap-3 border-b border-fundo-borda pb-3">
             <div>
               <p className="text-xs font-semibold uppercase tracking-wide text-dourado">
@@ -1519,9 +1519,9 @@ export default function LibraryView({
               <h2 className="mt-1 font-garamond text-xl font-medium text-texto">
                 Acervo filtrado
               </h2>
-              <p className="text-xs text-texto-terciario">
-                Mostrando até 80 resultados para manter a leitura rápida.
-              </p>
+              {visibleBooks.length > 80 && (
+                <p className="text-xs text-texto-secundario">Exibindo os 80 primeiros resultados.</p>
+              )}
             </div>
             <span className="rounded-full bg-dourado/15 px-2.5 py-1 text-xs font-medium text-dourado">
               {visibleBooks.length.toLocaleString('pt-BR')}

@@ -2,6 +2,7 @@
 
 import { useState } from 'react'
 import Link from 'next/link'
+import BookCover from './BookCover'
 import type { Book } from '@/lib/types'
 import { groupByCentury } from '@/lib/century'
 import { formatLanguage } from '@/lib/language'
@@ -157,7 +158,8 @@ function DocRow({ group }: { group: DocGroup }) {
         href={`/biblioteca/${book.id}`}
         className="flex items-center justify-between rounded-lg border border-fundo-borda bg-fundo-card px-4 py-3 transition-colors hover:border-dourado/40 hover:bg-vinho-escuro/10"
       >
-        <div className="min-w-0 space-y-0.5">
+        <span className="mr-3 w-12 shrink-0"><BookCover book={book} /></span>
+        <div className="min-w-0 flex-1 space-y-0.5 [overflow-wrap:anywhere]">
           <p className="text-sm font-medium text-texto leading-snug">{group.title}</p>
           <p className="text-xs text-texto-terciario">{lang}</p>
         </div>
@@ -184,7 +186,8 @@ function DocRow({ group }: { group: DocGroup }) {
         onClick={() => setExpanded(v => !v)}
         className="flex w-full items-center justify-between px-4 py-3 text-left transition-colors hover:bg-vinho-escuro/5"
       >
-        <div className="min-w-0 space-y-0.5">
+        <span className="mr-3 w-12 shrink-0"><BookCover book={group.books[0]} /></span>
+        <div className="min-w-0 flex-1 space-y-0.5 [overflow-wrap:anywhere]">
           <p className="text-sm font-medium text-texto leading-snug">{group.title}</p>
           <p className="text-xs text-texto-terciario">{group.books.length} idiomas disponíveis</p>
         </div>

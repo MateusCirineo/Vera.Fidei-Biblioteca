@@ -1,7 +1,7 @@
 'use client'
 
 import { useState } from 'react'
-import Link from 'next/link'
+import BookCard from './BookCard'
 import type { AuthorEntry, Book } from '@/lib/types'
 import { formatLanguage } from '@/lib/language'
 
@@ -108,51 +108,6 @@ function publisherDetailLabel(publisher: string | null): string {
   return `Editora: ${publisher}`
 }
 
-function EditionLink({ book, publisher }: { book: Book; publisher: string | null }) {
-  return (
-    <Link
-      href={`/biblioteca/${book.id}`}
-      className="block rounded-lg border border-fundo-borda bg-fundo-card px-4 py-3 transition-colors hover:border-dourado/35 hover:bg-vinho-escuro/10"
-    >
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <p className="font-garamond text-lg font-semibold leading-snug text-texto">
-            {book.title}
-          </p>
-          <p className="mt-1 text-xs text-texto-terciario">
-            {publisherDetailLabel(publisher)}
-          </p>
-        </div>
-        <span className="shrink-0 rounded-full bg-dourado/15 px-2 py-0.5 text-xs font-medium text-dourado">
-          Abrir
-        </span>
-      </div>
-      <div className="mt-2 flex flex-wrap gap-1.5 text-xs">
-        {book.collection && (
-          <span className="rounded-full border border-fundo-borda bg-fundo px-2 py-0.5 font-mono text-texto-terciario">
-            {book.collection}
-          </span>
-        )}
-        {book.language && (
-          <span className="rounded-full border border-fundo-borda bg-fundo px-2 py-0.5 text-texto-terciario">
-            {formatLanguage(book.language)}
-          </span>
-        )}
-        {book.chunk_count !== undefined && (
-          <span className="rounded-full border border-fundo-borda bg-fundo px-2 py-0.5 text-texto-terciario">
-            {book.chunk_count.toLocaleString('pt-BR')} trechos
-          </span>
-        )}
-        {(book.files?.length ?? 0) > 0 && (
-          <span className="rounded-full border border-dourado/25 bg-dourado/10 px-2 py-0.5 text-dourado">
-            PDF
-          </span>
-        )}
-      </div>
-    </Link>
-  )
-}
-
 interface SantosObrasSectionProps {
   entries: AuthorEntry[]
 }
@@ -216,7 +171,7 @@ export default function SantosObrasSection({ entries }: SantosObrasSectionProps)
 
         <div className="space-y-3">
           {selectedWork.books.map(book => (
-            <EditionLink key={book.id} book={book} publisher={selectedPublisher} />
+            <BookCard key={book.id} book={book} />
           ))}
         </div>
       </section>

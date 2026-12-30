@@ -1,11 +1,11 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import FavoriteButton from '@/components/favorites/FavoriteButton'
 import SaveOfflineButton from '@/components/SaveOfflineButton'
 import { getUser, type UserInfo } from '@/lib/auth'
+import { indexBookFiles, pageOfBookFiles } from '@/lib/bookFiles'
 import { isBookOffline } from '@/lib/offlineBooks'
 import {
   buildTrackedViewerHref,
@@ -14,325 +14,245 @@ import {
   type ReadingProgressSnapshot,
 } from '@/lib/readingProgress'
 import type { Book } from '@/lib/types'
-import { formatLanguage } from '@/lib/language'
-import { publisherForBook, UNKNOWN_PUBLISHER } from '@/lib/publisher'
+import { displayTitle } from '@/lib/catalogDisplay'
+import BookCover from './BookCover'
+import BookReference from './BookReference'
 
-function sourceNameFor(book: Book): string {
-  const publisher = publisherForBook(book, book.canonical_author ?? book.author)
-  if (publisher !== UNKNOWN_PUBLISHER) return publisher
-  return book.source_label || book.edition_label || 'Fonte cadastrada'
-}
+type FileEntry = ReturnType<typeof indexBookFiles>[number]
 
-function referenceLineFor(book: Book): string {
-  return [
-    book.author,
-    book.title,
-    book.edition_label || book.source_label,
-    book.document_year,
-  ]
-    .filter(Boolean)
-    .join(' — ')
-}
-
-function metaValue(value: string | number | null | undefined): string {
-  if (value === null || value === undefined || value === '') return '—'
-  return String(value)
-}
-
-export default function BookDetail({ book }: { book: Book }) {
+function FileRow({ entry, book, user }: { entry: FileEntry; book: Book; user: UserInfo | null }) {
+  const { file, title, label } = entry
   const router = useRouter()
-  const [copied, setCopied] = useState(false)
-  const [user, setUser] = useState<UserInfo | null>(null)
-  const [bookIsOffline, setBookIsOffline] = useState(false)
-  const [readingProgress, setReadingProgress] = useState<Record<number, ReadingProgressSnapshot | null>>({})
-  const [restartingFileId, setRestartingFileId] = useState<number | null>(null)
-  const files = useMemo(() => book.files ?? [], [book.files])
+  const [progress, setProgress] = useState<ReadingProgressSnapshot | null>(null)
+  const [restarting, setRestarting] = useState(false)
+  const startPage = file.start_page ?? 1
+  const canResume = progress && progress.current_page > startPage
+  const resumePage = canResume ? progress.current_page : startPage
+  const totalPages = progress?.total_pages ?? null
 
+  // Only the current page mounts rows and loads bookmarks. Filtering keeps
+  // matching rows mounted, so typing does not reload the same progress.
   useEffect(() => {
-    isBookOffline(book.id).then(setBookIsOffline)
-  }, [book.id])
-  const hasPdf = (book.files?.length ?? 0) > 0
-  const isIndexed = (book.chunk_count ?? 0) > 0
-  const canOpenPdf = Boolean(user)
-  const lockedPdfHref = `/login?redirect=/biblioteca/${book.id}`
-  const sourceName = sourceNameFor(book)
-  const referenceLine = referenceLineFor(book)
-  const referenceItems = [
-    { label: 'Origem', value: sourceName },
-    { label: 'Arquivo', value: hasPdf ? `${book.files!.length} PDF vinculado` : 'sem PDF local' },
-    { label: 'Indexação', value: isIndexed ? `${book.chunk_count?.toLocaleString('pt-BR')} trechos` : 'aguardando trechos' },
-  ]
-  const metadata = [
-    { label: 'Coleção', value: book.collection },
-    { label: 'Idioma', value: book.language ? formatLanguage(book.language) : null },
-    { label: 'Edição', value: book.edition_label },
-    { label: 'Fonte', value: book.source_label },
-    { label: 'Papa', value: book.pope },
-    { label: 'Ano', value: book.document_year },
-    { label: 'Status', value: book.document_status },
-    { label: 'Trechos indexados', value: book.chunk_count?.toLocaleString('pt-BR') },
-  ].filter(item => item.value !== null && item.value !== undefined && item.value !== '')
-
-  async function copyReference() {
-    await navigator.clipboard.writeText(referenceLine || book.title)
-    setCopied(true)
-    window.setTimeout(() => setCopied(false), 1800)
-  }
-
-  useEffect(() => {
-    let active = true
-    getUser().then(async (currentUser) => {
-      if (!active) return
-      setUser(currentUser)
-      if (!currentUser || files.length === 0) {
-        setReadingProgress({})
-        return
-      }
-
-      const entries = await Promise.all(files.map(async (file) => {
-        const progress = await loadReadingProgressWithFallback(
-          currentUser.id,
-          book.id,
-          file.id,
-        )
-        return [file.id, progress] as const
-      }))
-      if (active) setReadingProgress(Object.fromEntries(entries))
-    }).catch(() => {
-      if (active) setReadingProgress({})
-    })
-    return () => {
-      active = false
-    }
-  }, [book.id, files])
-
-  async function restartFile(fileId: number, startPage: number, totalPages: number | null) {
     if (!user) return
-    setRestartingFileId(fileId)
+    let active = true
+    loadReadingProgressWithFallback(user.id, book.id, file.id).then(current => {
+      if (active) setProgress(current)
+    })
+    return () => { active = false }
+  }, [user, book.id, file.id])
+
+  async function restartFile() {
+    if (!user) return
+    setRestarting(true)
     try {
-      const restarted = await restartReadingProgress(
-        user.id,
-        fileId,
-        book.id,
-        startPage,
-        totalPages,
-      )
-      setReadingProgress((current) => ({ ...current, [fileId]: restarted }))
-      router.push(buildTrackedViewerHref(fileId, book.id, startPage))
+      setProgress(await restartReadingProgress(user.id, file.id, book.id, startPage, totalPages))
+      router.push(buildTrackedViewerHref(file.id, book.id, startPage))
     } finally {
-      setRestartingFileId(null)
+      setRestarting(false)
     }
   }
 
   return (
-    <div className="space-y-6">
-      <div className="border-b border-fundo-borda pb-4">
-        <Link
-          href="/biblioteca"
-          className="mb-3 inline-flex items-center gap-1 text-xs text-texto-terciario transition-colors hover:text-dourado"
-        >
-          <span aria-hidden="true">‹</span>
-          Biblioteca
-        </Link>
-        <div className="flex flex-wrap items-start gap-3">
-          <div className="min-w-0 flex-1">
-            <p className="text-xs font-semibold uppercase tracking-wide text-dourado">
-              Ficha de fonte
-            </p>
-            <h1 className="mt-1 font-garamond text-3xl font-semibold leading-tight text-texto">
-              {book.title}
-            </h1>
-            {book.author && (
-              <p className="mt-1 text-base text-texto-secundario">{book.author}</p>
-            )}
-          </div>
-          <span className={`shrink-0 rounded-full px-2.5 py-1 text-xs font-medium ${
-            book.is_primary_source
-              ? 'bg-dourado/15 text-dourado'
-              : 'bg-fundo-card text-texto-terciario'
-          }`}>
-            {book.is_primary_source ? 'Fonte primária' : 'Material de apoio'}
+    <li className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 py-3">
+      <div className="min-w-0 flex-[1_1_13rem]">
+        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+          {label && (
+            <span className="text-xs font-medium whitespace-nowrap text-dourado-claro tabular-nums sm:min-w-22">
+              {label}
+            </span>
+          )}
+          <span className="min-w-0 flex-[1_1_10rem] text-sm leading-relaxed text-texto [overflow-wrap:anywhere]">
+            {title}
           </span>
         </div>
+        {(file.editor || file.translator || file.is_source_alias) && (
+          <p className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs text-texto-secundario [overflow-wrap:anywhere]">
+            {file.editor && <span>Ed. {file.editor}</span>}
+            {file.translator && <span>Trad. {file.translator}</span>}
+            {file.is_source_alias && <span>Volume-fonte, p. {startPage}</span>}
+          </p>
+        )}
       </div>
-
-      <section className="rounded-lg border border-dourado/20 bg-dourado/5 px-4 py-3">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-          <div>
-            <p className="text-xs font-semibold uppercase tracking-wide text-dourado">
-              Referência da obra
-            </p>
-            <p className="mt-2 max-w-2xl text-sm leading-relaxed text-texto-secundario">
-              {referenceLine || 'Obra catalogada no acervo Vera.Fidei.'}
-            </p>
-          </div>
-          <div className="flex shrink-0 flex-wrap gap-2">
-            <FavoriteButton
-              payload={{
-                kind: 'book',
-                item_id: String(book.id),
-                title: book.title,
-                subtitle: [book.author, book.edition_label || book.source_label].filter(Boolean).join(' - ') || null,
-                href: `/biblioteca/${book.id}`,
-                source: book.collection || book.source_label || undefined,
-                metadata: {
-                  author: book.author,
-                  collection: book.collection,
-                  language: book.language,
-                },
-              }}
-              compact
-            />
+      {user && (
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            href={buildTrackedViewerHref(file.id, book.id, resumePage)}
+            prefetch={false}
+            aria-label={`${canResume ? 'Continuar lendo' : 'Ler'} ${label} ${title}, página ${resumePage}`}
+            className="inline-flex min-h-10 items-center rounded-md border border-dourado/40 px-3 text-xs font-medium text-dourado-claro hover:bg-dourado/10"
+          >
+            {canResume
+              ? `Continuar lendo · p. ${resumePage}${totalPages ? ` de ${totalPages}` : ''}`
+              : 'Ler PDF'}
+          </Link>
+          {canResume && (
             <button
               type="button"
-              onClick={copyReference}
-              className="rounded-md border border-dourado/35 px-3 py-1.5 text-xs font-medium text-dourado transition-colors hover:bg-dourado/10"
+              onClick={restartFile}
+              disabled={restarting}
+              className="min-h-10 px-2 text-xs text-texto-secundario hover:text-dourado disabled:cursor-wait"
+              aria-label={`Recomeçar ${label} ${title} na página ${startPage}`}
             >
-              {copied ? 'Copiada' : 'Copiar referência'}
+              {restarting ? 'Recomeçando…' : 'Recomeçar'}
             </button>
-            <Link
-              href="/verificador"
-              className="rounded-md border border-fundo-borda px-3 py-1.5 text-xs font-medium text-texto-secundario transition-colors hover:border-dourado/30 hover:text-texto"
-            >
-              Verificar citação
-            </Link>
+          )}
+        </div>
+      )}
+    </li>
+  )
+}
+
+function BookFiles({ book }: { book: Book }) {
+  const search = useRef<HTMLInputElement>(null)
+  const [query, setQuery] = useState('')
+  const [page, setPage] = useState(1)
+  const [user, setUser] = useState<UserInfo | null>(null)
+  const [bookIsOffline, setBookIsOffline] = useState(false)
+  const index = useMemo(() => indexBookFiles(book.files ?? []), [book.files])
+  const { items, total, pages, current, offset } = pageOfBookFiles(index, query, page)
+  const selected = query.trim() && total === 1 ? items[0].file : null
+  const redirect = selected
+    ? buildTrackedViewerHref(selected.id, book.id, selected.start_page ?? 1)
+    : `/biblioteca/${book.id}`
+
+  useEffect(() => {
+    let active = true
+    getUser().then(current => {
+      if (active) setUser(current)
+    })
+    isBookOffline(book.id).catch(() => false).then(offline => {
+      if (active) setBookIsOffline(offline)
+    })
+    return () => { active = false }
+  }, [book.id])
+
+  function filter(value: string) {
+    setQuery(value)
+    setPage(1)
+  }
+
+  return (
+    <section aria-labelledby="files-heading">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+        <h2 id="files-heading" className="font-garamond text-2xl font-medium text-texto">
+          {index.length === 1 ? 'Arquivo' : 'Arquivos'}
+          {' '}<span className="ml-1 text-base text-dourado-claro">{index.length.toLocaleString('pt-BR')}</span>
+        </h2>
+        {user ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <SaveOfflineButton bookId={book.id} title={book.title} />
+            {bookIsOffline && (
+              <Link href={`/offline/${book.id}`} className="py-2 text-xs text-dourado-claro hover:underline">
+                Ler offline
+              </Link>
+            )}
           </div>
-        </div>
-
-        <div className="mt-4 grid gap-2 sm:grid-cols-3">
-          {referenceItems.map(item => (
-            <div key={item.label} className="border-l border-fundo-borda pl-3">
-              <p className="text-xs text-texto-terciario">{item.label}</p>
-              <p className="mt-0.5 text-sm leading-snug text-texto">{item.value}</p>
-            </div>
-          ))}
-        </div>
-      </section>
-
-      <section className="rounded-lg border border-fundo-borda bg-fundo-card p-4">
-        <div className="mb-3 flex items-center justify-between gap-3 border-b border-fundo-borda pb-3">
-          <div>
-            <h2 className="font-garamond text-xl font-medium text-texto">
-              Dados editoriais
-            </h2>
-            <p className="text-xs text-texto-terciario">
-              Metadados usados para estudo, busca e verificação.
-            </p>
-          </div>
-        </div>
-        <div className="grid grid-cols-1 gap-3 text-sm sm:grid-cols-2">
-          {metadata.map(item => (
-            <div key={item.label} className="rounded-md border border-fundo-borda bg-fundo px-3 py-2">
-              <p className="mb-0.5 text-xs uppercase tracking-wider text-texto-terciario">
-                {item.label}
-              </p>
-              <p className="text-texto">{metaValue(item.value)}</p>
-            </div>
-          ))}
-        </div>
-      </section>
-
-      {book.files && book.files.length > 0 && (
-        <section>
-          <div className="mb-3 flex items-center justify-between gap-3">
-            <div>
-              <h2 className="font-garamond text-xl font-medium text-texto">
-                Arquivos / Edições
-              </h2>
-              <p className="text-xs text-texto-terciario">
-                Leitura direta pelo visualizador do Vera.Fidei.
-              </p>
-            </div>
-            <span className="rounded-full bg-dourado/15 px-2.5 py-1 text-xs font-medium text-dourado">
-              {book.files.length}
-            </span>
-          </div>
-          <div className="space-y-3">
-            {book.files.map((file) => {
-              const startPage = file.start_page ?? 1
-              const progress = readingProgress[file.id]
-              const canResume = Boolean(progress && progress.current_page > startPage)
-              const resumePage = canResume ? progress!.current_page : startPage
-              const totalPages = progress?.total_pages ?? null
-              const restarting = restartingFileId === file.id
-
-              return (
-              <div
-                key={file.id}
-                className="flex flex-col items-stretch justify-between gap-3 rounded-lg border border-fundo-borda bg-fundo-card p-4 sm:flex-row sm:items-start"
+        ) : (
+          <Link
+            href={`/login?redirect=${encodeURIComponent(redirect)}`}
+            prefetch={false}
+            className="inline-flex min-h-10 items-center rounded-md bg-dourado px-4 text-sm font-semibold text-fundo hover:bg-dourado-claro"
+          >
+            Entrar para ler
+          </Link>
+        )}
+      </div>
+      {index.length > 1 && (
+        <label className="relative block">
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" className="pointer-events-none absolute top-1/2 left-3.5 size-5 -translate-y-1/2 text-dourado">
+            <circle cx="10" cy="10" r="7" />
+            <path d="m15 15 6 6" />
+          </svg>
+          <input
+            ref={search}
+            type="search"
+            aria-label="Buscar por número, título ou volume"
+            placeholder="Buscar por número, título ou volume"
+            value={query}
+            onChange={event => filter(event.target.value)}
+            className="min-h-12 w-full rounded-lg border border-dourado/30 bg-fundo-card pr-3 pl-11 text-base text-texto placeholder:text-sm placeholder:text-texto-secundario focus:border-dourado"
+          />
+        </label>
+      )}
+      {index.length > 1 && (
+        <div className="mt-2 flex min-h-10 items-center justify-between gap-2 text-xs text-texto-secundario">
+          <span role="status" className="tabular-nums">
+            {pages > 1
+              ? `${offset + 1}–${offset + items.length} de ${total}`
+              : total === 1 ? '1 resultado' : `${total} resultados`}
+          </span>
+          {pages > 1 && (
+            <nav aria-label="Paginação dos arquivos" className="flex gap-1">
+              <button
+                type="button"
+                disabled={current === 1}
+                onClick={() => setPage(current - 1)}
+                className="min-h-10 px-2 text-dourado-claro hover:underline disabled:text-texto-terciario disabled:no-underline"
               >
-                <div className="min-w-0 space-y-1">
-                  <p className="truncate text-sm text-texto">
-                    {file.original_filename}
-                  </p>
-                  <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-texto-terciario">
-                    {file.volume_number && <span>Vol. {file.volume_number}</span>}
-                    {file.editor && <span>Ed. {file.editor}</span>}
-                    {file.translator && <span>Trad. {file.translator}</span>}
-                    {file.is_source_alias && <span>Localização no volume-fonte</span>}
-                    <span>{new Date(file.created_at).toLocaleDateString('pt-BR')}</span>
-                  </div>
-                </div>
-                {canOpenPdf ? (
-                  <div className="flex w-full shrink-0 flex-wrap items-center gap-2 sm:w-auto sm:justify-end">
-                    <SaveOfflineButton bookId={book.id} title={book.title} />
-                    {bookIsOffline && (
-                      <Link
-                        href={`/offline/${book.id}`}
-                        className="rounded-md border border-dourado/40 bg-dourado/10 px-3 py-1.5 text-xs font-medium text-dourado transition-colors hover:bg-dourado/20"
-                      >
-                        Ler offline
-                      </Link>
-                    )}
-                    <Link
-                      href={buildTrackedViewerHref(file.id, book.id, resumePage)}
-                      prefetch={false}
-                      className={`min-h-10 flex-1 rounded-md px-3 py-2 text-center text-xs font-medium transition-colors sm:flex-none ${
-                        canResume
-                          ? 'bg-dourado text-fundo hover:bg-dourado-claro'
-                          : 'border border-dourado/50 text-dourado hover:bg-dourado/10'
-                      }`}
-                    >
-                      {canResume
-                        ? `Continuar lendo — página ${resumePage}${totalPages ? ` de ${totalPages}` : ''}`
-                        : 'Ler PDF'}
-                    </Link>
-                    {canResume && (
-                      <button
-                        type="button"
-                        onClick={() => void restartFile(file.id, startPage, totalPages)}
-                        disabled={restarting}
-                        className="min-h-10 rounded-md border border-fundo-borda px-3 py-2 text-xs font-medium text-texto-secundario transition-colors hover:border-dourado hover:text-dourado disabled:cursor-wait disabled:opacity-50"
-                        aria-label={`Recomeçar ${book.title} na página ${startPage}`}
-                      >
-                        {restarting ? 'Recomeçando...' : 'Recomeçar'}
-                      </button>
-                    )}
-                  </div>
-                ) : (
-                  <Link
-                    href={lockedPdfHref}
-                    className="shrink-0 rounded-md border border-fundo-borda px-3 py-1.5 text-xs font-medium text-texto-terciario transition-colors hover:border-dourado hover:text-dourado"
-                  >
-                    Entrar para ler
-                  </Link>
-                )}
-              </div>
-              )
-            })}
-          </div>
-        </section>
-      )}
-
-      {(!book.files || book.files.length === 0) && (
-        <div className="rounded-lg border border-fundo-borda bg-fundo-card p-6 text-center">
-          <p className="text-sm text-texto-terciario">
-            {book.source_label === 'Vatican.va'
-              ? 'Documento disponível em Vatican.va; conteúdo indexado para busca e verificação.'
-              : 'Nenhum arquivo PDF vinculado ainda.'}
-          </p>
+                ‹ Anterior
+              </button>
+              <button
+                type="button"
+                disabled={current === pages}
+                onClick={() => setPage(current + 1)}
+                className="min-h-10 px-2 text-dourado-claro hover:underline disabled:text-texto-terciario disabled:no-underline"
+              >
+                Próxima ›
+              </button>
+            </nav>
+          )}
         </div>
       )}
+      {items.length > 0 ? (
+        <ul className="divide-y divide-fundo-borda border-t border-fundo-borda">
+          {items.map(entry => <FileRow key={entry.file.id} entry={entry} user={user} book={book} />)}
+        </ul>
+      ) : (
+        <div className="border-t border-fundo-borda py-5 text-center text-sm text-texto-secundario">
+          <p>Nenhum arquivo encontrado nesta obra.</p>
+          <button
+            type="button"
+            onClick={() => {
+              filter('')
+              search.current?.focus()
+            }}
+            className="min-h-10 text-dourado-claro hover:underline"
+          >
+            Limpar busca
+          </button>
+        </div>
+      )}
+    </section>
+  )
+}
+
+export default function BookDetail({ book }: { book: Book }) {
+  return (
+    <div className="space-y-5">
+      <header className="flex items-center gap-4 border-b border-fundo-borda pb-5 sm:gap-5">
+        <div className="aspect-2/3 w-[68px] shrink-0 sm:w-[88px]">
+          <BookCover book={book} />
+        </div>
+        <div className="min-w-0 [overflow-wrap:anywhere]">
+          <p className="text-[11px] font-semibold tracking-[0.14em] text-dourado uppercase">
+            {book.is_primary_source ? 'Fonte primária' : 'Material de apoio'}
+          </p>
+          <h1 className="mt-1 font-garamond text-3xl font-semibold leading-tight text-texto sm:text-4xl">
+            {displayTitle(book)}
+          </h1>
+          {book.author && <p className="mt-1 text-base text-texto-secundario">{book.author}</p>}
+        </div>
+      </header>
+      {book.files?.length ? (
+        <BookFiles key={book.id} book={book} />
+      ) : (
+        <p className="text-sm text-texto-secundario">
+          {book.source_label === 'Vatican.va'
+            ? 'Documento disponível em Vatican.va, com conteúdo indexado para busca e verificação.'
+            : 'Nenhum arquivo PDF vinculado ainda.'}
+        </p>
+      )}
+      <BookReference book={book} />
     </div>
   )
 }

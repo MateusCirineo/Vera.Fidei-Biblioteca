@@ -1,7 +1,7 @@
 'use client'
 
 import { useState } from 'react'
-import Link from 'next/link'
+import BookCard from './BookCard'
 import type { AuthorCatalogEntry, Book } from '@/lib/types'
 import { formatLanguage } from '@/lib/language'
 import { groupByCentury, getAuthorDeathYear } from '@/lib/century'
@@ -99,40 +99,6 @@ interface AutoresSectionProps {
   catalog: AuthorCatalogEntry[]
 }
 
-function EditionLink({ book }: { book: Book }) {
-  const publisher = publisherForBook(book, book.canonical_author ?? book.author)
-  return (
-    <Link
-      href={`/biblioteca/${book.id}`}
-      className="flex items-center justify-between rounded-lg border border-fundo-borda bg-fundo-card px-3 py-2.5 transition-colors hover:border-dourado/30 hover:bg-vinho-escuro/10"
-    >
-      <div className="min-w-0">
-        <div className="flex flex-wrap items-center gap-1.5 text-xs text-texto-terciario">
-          {book.is_primary_source && (
-            <span className="rounded-full bg-dourado/15 px-2 py-0.5 font-medium text-dourado">
-              Primária
-            </span>
-          )}
-          {(book.edition_label || book.collection) && (
-            <span className="rounded bg-fundo px-1.5 py-0.5 font-mono">
-              {publisher}
-            </span>
-          )}
-          {book.language && <span>{formatLanguage(book.language)}</span>}
-        </div>
-        {book.chunk_count !== undefined && book.chunk_count > 0 && (
-          <p className="mt-0.5 text-xs text-texto-terciario">
-            {book.chunk_count} trechos indexados
-          </p>
-        )}
-      </div>
-      <span aria-hidden="true" className="ml-2 shrink-0 text-texto-terciario">
-        ›
-      </span>
-    </Link>
-  )
-}
-
 export default function AutoresSection({ catalog }: AutoresSectionProps) {
   const [selectedAuthor, setSelectedAuthor] = useState<AuthorCatalogEntry | null>(null)
   const [selectedWorkTitle, setSelectedWorkTitle] = useState<string | null>(null)
@@ -194,7 +160,7 @@ export default function AutoresSection({ catalog }: AutoresSectionProps) {
 
         <div className="space-y-2">
           {selectedWork.books.map(book => (
-            <EditionLink key={book.id} book={book} />
+            <BookCard key={book.id} book={book} />
           ))}
         </div>
       </section>
