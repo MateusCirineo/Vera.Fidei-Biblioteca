@@ -25,6 +25,40 @@ def test_editorial_parallel_is_only_a_diagnostic(case, verb):
     assert "Ama e faze o que quiseres" in result.explanation
     assert "com o dinheiro dos outros" in result.explanation
     assert "secundário" in result.explanation and "68" in result.explanation
+    assert result.related_passage.kind == "partial"
+    assert result.related_passage.excerpt == "Ama e faze o que quiseres"
+
+
+def test_related_page_is_independent_of_the_unconfirmed_attribution(case):
+    quote = "Ama e faz o que quiseres com o dinheiro dos outros"
+    hits = case.source(examples.AUGUSTINE, "59 Expressão semelhante à conhecida “Ama e faze o que quiseres”.", page=68)
+    with case.session.begin() as db:
+        chunk = db.get(vf.Chunk, hits[0].chunk_id)
+        db.add(vf.BookFile(id=3990, book_id=chunk.book_id, original_filename="nota.pdf", stored_path="nota.pdf"))
+        chunk.book_file_id = 3990
+    result = case.verify(examples.AUGUSTINE, quote, hits)
+    assert result.status_code == "NAO_ENCONTRADA"
+    assert not any((result.reference, result.matched_excerpt, result.author, result.work))
+    data = result.model_dump(mode="json")["related_passage"]
+    assert data == dict(kind="partial", work="Obra", excerpt="Ama e faze o que quiseres",
+                        pdf_file_id=3990, pdf_page=68)
+    assert case.verify(examples.AUGUSTINE, "Ama e faze o que quiseres", hits).related_passage is None
+
+
+def test_related_passage_obeys_the_same_plan_as_an_exact_reference(case):
+    from importlib.util import module_from_spec, spec_from_file_location
+    from pathlib import Path
+    from unittest.mock import patch
+
+    route = Path(__file__).resolve().parents[1] / "api" / "routes" / "citations.py"
+    spec = spec_from_file_location("related_passage_route", route)
+    module = module_from_spec(spec)
+    with patch.object(vf, "VerificationService", return_value=case.service):
+        spec.loader.exec_module(module)
+    hits = case.source(examples.AUGUSTINE, "Ama e faze o que quiseres.", page=68)
+    result = case.verify(examples.AUGUSTINE, "Ama e faze o que quiseres com o dinheiro dos outros", hits)
+    assert module._gate_result_for_plan(result, "fiel").related_passage is None
+    assert module._gate_result_for_plan(result, "catequista").related_passage.pdf_page == 68
 
 
 @pytest.mark.parametrize("verb", ["faz", "faze"])
@@ -118,7 +152,8 @@ def test_no_partial_diagnostic_from_raw_ocr_or_from_a_question(case):
     hits = case.source(examples.AUGUSTINE, "Ama e faze o que quiseres.")
     with case.session.begin() as db:
         db.get(vf.Chunk, hits[0].chunk_id).source_fidelity = "unverified_ocr"
-    assert "dinheiro" not in case.verify(examples.AUGUSTINE, quote, hits).explanation
+    result = case.verify(examples.AUGUSTINE, quote, hits)
+    assert "dinheiro" not in result.explanation and result.related_passage is None
 
 
 @pytest.mark.parametrize("text", [

@@ -1,4 +1,5 @@
 import datetime
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -43,6 +44,15 @@ class VerificationUsage(BaseModel):
     blocked: bool = False
 
 
+class RelatedPassage(BaseModel):
+    """Trecho para conferência, sem valor de confirmação da frase consultada."""
+    kind: Literal["partial", "context"]
+    work: str
+    excerpt: str
+    pdf_file_id: int | None = None
+    pdf_page: int | None = None
+
+
 class VerifyCitationResponse(BaseModel):
     status_code: str
     label: str
@@ -50,6 +60,7 @@ class VerifyCitationResponse(BaseModel):
     author: str | None = None
     work: str | None = None
     reference: MatchReference | None = None
+    related_passage: RelatedPassage | None = None
     original_language: str | None = None
     source_version: str | None = None
     matched_excerpt: str | None = None

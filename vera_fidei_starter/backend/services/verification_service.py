@@ -20,7 +20,7 @@ from services.citation_variants import (
 )
 
 from models.database import SessionLocal, Chunk, Book, BookFile, Translation, VerifiedPassage, init_db
-from schemas.citation import VerifyCitationRequest, VerifyCitationResponse, MatchReference
+from schemas.citation import VerifyCitationRequest, VerifyCitationResponse, MatchReference, RelatedPassage
 from search.text_search import AcervoSearchUnavailable, TextSearchClient
 from search.semantic_search import SemanticSearchClient
 from confidence.scorer import CombinedScorer
@@ -1254,7 +1254,19 @@ class VerificationService:
                     "a redação e a autoria permanecem sem confirmação.")
         return None
 
-    def _commentary_hint(self, payload, language):
+    @staticmethod
+    def _with_related_passage(result, parallel, kind, explanation):
+        # Keep the source of a parallel out of the fields used to cite or export a match.
+        ref = parallel.reference
+        related = None
+        if parallel.work and parallel.matched_excerpt and ref:
+            related = RelatedPassage(
+                kind=kind, work=parallel.work, excerpt=parallel.matched_excerpt,
+                pdf_file_id=ref.pdf_file_id, pdf_page=ref.pdf_page,
+            )
+        return result.model_copy(update={"explanation": explanation, "related_passage": related})
+
+    def _commentary_hint(self, payload, language, result):
         """An omitted possessive can locate context, never supply a missing subject."""
         clause = re.fullmatch(
             r"(?:(?:o|a) \w+ não )?(\w{4,}) (a|o) (\w{4,})[.!]?",
@@ -1278,16 +1290,19 @@ class VerificationService:
                 or not parallel.matched_excerpt or parallel.matched_excerpt.casefold() != wording
                 or not parallel.context_before or not payload.attributed_to):
             return None
-        return (f"Em {parallel.work}, p. {ref.pdf_page} do PDF, o trecho atribuído a "
-                f"{payload.attributed_to} inclui “{parallel.matched_excerpt}”. "
-                "Confira o sujeito, a negação e o possessivo no contexto. Esse paralelo não "
-                "confirma a formulação consultada nem sua autoria.")
+        return self._with_related_passage(
+            result, parallel, "context",
+            f"Em {parallel.work}, p. {ref.pdf_page} do PDF, o trecho atribuído a "
+            f"{payload.attributed_to} inclui “{parallel.matched_excerpt}”. "
+            "Confira o sujeito, a negação e o possessivo no contexto. Esse paralelo não "
+            "confirma a formulação consultada nem sua autoria.",
+        )
 
     def _diagnose_missing(self, payload, language, result, *, seen=()):
         """Try one bounded parallel after the full query has exhausted all searches."""
         words = list(re.finditer(r"\w+", payload.quote))
-        if len(words) in {3, 6} and (hint := self._commentary_hint(payload, language)):
-            return result.model_copy(update={"explanation": hint})
+        if len(words) in {3, 6} and (hint := self._commentary_hint(payload, language, result)):
+            return hint
         if len(words) <= 4:
             return result.model_copy(update={"explanation": (
                 "O fragmento é curto e não foi confirmado. Inclua mais contexto, como o sujeito, "
@@ -1368,11 +1383,12 @@ class VerificationService:
         if ref.pdf_page:
             location += f", p. {ref.pdf_page} do PDF"
         origin = "um texto secundário" if not ref.is_primary_source else "uma passagem"
-        return result.model_copy(update={"explanation": (
+        return self._with_related_passage(
+            result, parallel, "partial",
             f"Apenas o início tem paralelo em {origin} ({location}). A redação encontrada é "
             f"“{excerpt}”. A continuação “{tail}” não foi confirmada. "
-            "Essa ocorrência não sustenta a frase inteira nem sua atribuição."
-        )})
+            "Essa ocorrência não sustenta a frase inteira nem sua atribuição.",
+        )
 
     def _review_author(self, payload, language, result):
         requested = payload.attributed_to

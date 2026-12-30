@@ -43,6 +43,14 @@ export type StatusCode =
   | 'PARAFRASE_PLAUSIVEL'
   | 'NAO_ENCONTRADA'
 
+export interface RelatedPassage {
+  kind: 'partial' | 'context'
+  work: string
+  excerpt: string
+  pdf_file_id?: number | null
+  pdf_page?: number | null
+}
+
 export interface VerifyCitationResponse {
   status_code: StatusCode
   label: string
@@ -50,6 +58,7 @@ export interface VerifyCitationResponse {
   author: string | null
   work: string | null
   reference: MatchReference | null
+  related_passage?: RelatedPassage | null
   original_language: string | null
   source_version: string | null
   matched_excerpt: string | null

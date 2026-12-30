@@ -29,6 +29,7 @@ CSV_ANALYSIS_LIMIT = 360
 
 _FIEL_FIELDS = {
     "reference": None,
+    "related_passage": None,
     "original_language": None,
     "source_version": None,
     "matched_excerpt": None,

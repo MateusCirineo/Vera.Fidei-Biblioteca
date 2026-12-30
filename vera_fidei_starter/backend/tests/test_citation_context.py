@@ -89,6 +89,10 @@ def test_catena_preserves_negation_and_does_not_join_two_voices(verify):
         assert "não destrói a sua esperança" in result.explanation
         assert "Agostinho" in result.explanation and "421" in result.explanation
         assert "sujeito" in result.explanation
+        related = result.related_passage
+        assert related.kind == "context" and related.pdf_page == 421
+        assert related.work == "Catena Aurea Vol 4 Evangelho de São João"
+        assert related.excerpt == "não destrói a sua esperança"
     mixed = verify("nada pode impedir seu curso Santo Agostinho Tr lxvi 1 O discípulo pergunta isso")
     assert mixed.status_code == "NAO_ENCONTRADA"
 
@@ -97,6 +101,7 @@ def test_context_hint_requires_a_credited_passage_and_the_complete_negation(veri
     for text in (HOPE, PAGE.replace("não destrói", "destrói"), PAGE.replace("sua esperança", "sua alma")):
         result = verify("Destrói a esperança", text=text)
         assert "421" not in result.explanation and result.status_code == "NAO_ENCONTRADA"
+        assert result.related_passage is None
 
 
 def test_short_clause_is_not_a_free_standing_assertion(verify):

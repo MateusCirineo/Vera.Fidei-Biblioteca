@@ -2,11 +2,11 @@
 
 import Link from 'next/link'
 import { useState } from 'react'
-import type { VerifyCitationResponse } from '@/lib/types'
+import type { RelatedPassage, VerifyCitationResponse } from '@/lib/types'
 import { formatLanguage } from '@/lib/language'
 import StatusBadge from './StatusBadge'
 import MatchReferenceCard from './MatchReferenceCard'
-import { getAcademicRefUrl } from '@/lib/api'
+import { getAcademicRefUrl, getPdfUrl } from '@/lib/api'
 import { authBearerHeaders } from '@/lib/auth'
 import { LONG_REQUEST_TIMEOUT_MS, fetchWithTimeout } from '@/lib/http'
 
@@ -15,6 +15,43 @@ const PLAN_ORDER = ['fiel', 'catequista', 'apologeta', 'patristico', 'magisterio
 function hasPlan(userPlan: string | undefined, min: string): boolean {
   if (!userPlan) return false
   return PLAN_ORDER.indexOf(userPlan) >= PLAN_ORDER.indexOf(min)
+}
+
+function validCoordinate(value?: number | null): value is number {
+  return value != null && Number.isSafeInteger(value) && value > 0
+}
+
+function RelatedPassageCard({ passage }: { passage: RelatedPassage }) {
+  const { excerpt, work, pdf_file_id: file, pdf_page: page } = passage
+  if (!excerpt?.trim() || !work?.trim()) return null
+  const params = validCoordinate(file) && validCoordinate(page)
+    ? new URLSearchParams({ file: getPdfUrl(file), page: String(page), quote: excerpt.slice(0, 800) })
+    : null
+
+  return (
+    <section className="space-y-2 rounded-lg border border-fundo-borda bg-fundo-card p-4">
+      <h3 className="text-sm font-semibold text-dourado">Trecho relacionado</h3>
+      <p className="text-sm text-texto-secundario">
+        {passage.kind === 'partial' ? 'Apenas o início tem correspondência.' : 'Confira o sentido no contexto.'}{' '}
+        Este trecho não confirma a frase inteira nem sua autoria.
+      </p>
+      <blockquote className="border-l-2 border-dourado/50 pl-3 text-sm italic leading-relaxed text-texto">
+        {excerpt}
+      </blockquote>
+      <p className="text-sm text-texto-secundario">
+        <cite>{work}</cite>{validCoordinate(page) && ` · p. ${page} do PDF`}
+      </p>
+      {params && (
+        <Link
+          href={`/viewer/pdf?${params}`}
+          prefetch={false}
+          className="inline-flex rounded-md border border-dourado/50 px-3 py-2 text-sm font-medium text-dourado hover:bg-dourado/10"
+        >
+          Conferir no PDF
+        </Link>
+      )}
+    </section>
+  )
 }
 
 export default function VerificationResult({
@@ -92,7 +129,10 @@ export default function VerificationResult({
         </div>
       </section>
 
-      {/* Quando não encontrada: mostrar só o status + análise, sem conteúdo aleatório */}
+      {result.status_code === 'NAO_ENCONTRADA' && result.related_passage && hasPlan(userPlan, 'catequista') && (
+        <RelatedPassageCard passage={result.related_passage} />
+      )}
+
       {result.status_code !== 'NAO_ENCONTRADA' && (
         <>
           {/* Author / Work */}
