@@ -20,6 +20,7 @@ import SantosObrasSection from './SantosObrasSection'
 import BookCard from './BookCard'
 import { searchAcervo, searchBible, getCatechismConcordance, getPdfUrl, ApiError, getSearchUsage } from '@/lib/api'
 import { getUser } from '@/lib/auth'
+import { groupAcervoResults, ocrPageInfo } from '@/lib/acervoResults'
 import type {
   AcervoSearchResult,
   CatechismConcordanceResponse,
@@ -29,13 +30,32 @@ import type {
 
 const CONTENT_SEARCH_PAGE_SIZE = 36
 
-function searchResultIdentity(hit: AcervoSearchResult): string {
-  const owner = hit.book_file_id != null
-    ? `file:${hit.book_file_id}`
-    : hit.book_id != null
-      ? `book:${hit.book_id}`
-      : `chunk:${hit.chunk_id}`
-  return hit.pdf_page != null ? `${owner}:page:${hit.pdf_page}` : `chunk:${hit.chunk_id}`
+function OcrPageLink({ hit }: { hit: AcervoSearchResult }) {
+  const { title, author, page, pdfHref, bookHref } = ocrPageInfo(hit)
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs">
+      <div className="min-w-0 text-texto-secundario">
+        <span className="font-medium text-texto">{title}</span>
+        {author && <> · {author}</>}
+        {page && <> · p. {page}</>}
+      </div>
+      <div className="flex flex-wrap gap-3">
+        {pdfHref && (
+          <Link href={pdfHref} prefetch={false} aria-label={`Conferir ${title}, página ${page}, no PDF`}
+            className="font-medium text-dourado hover:underline">
+            Conferir no PDF
+          </Link>
+        )}
+        {bookHref && (
+          <Link href={bookHref} prefetch={false} aria-label={`Ver obra: ${title}`}
+            className="text-texto-secundario hover:underline">
+            Ver obra
+          </Link>
+        )}
+        {!pdfHref && !bookHref && <span className="text-texto-terciario">Localização indisponível</span>}
+      </div>
+    </div>
+  )
 }
 
 const CONTENT_ROLE_LABELS: Record<string, { label: string; cls: string }> = {
@@ -49,19 +69,17 @@ const CONTENT_ROLE_LABELS: Record<string, { label: string; cls: string }> = {
 }
 
 function SearchResultCard({ hit, query }: { hit: AcervoSearchResult; query: string }) {
-  const isPdfLocator = hit.source_fidelity === 'unverified_ocr'
+  if (hit.source_fidelity === 'unverified_ocr') return <OcrPageLink hit={hit} />
   const translatedPassage = hit.translation_text?.trim() ?? ''
   const originalPassage = hit.text?.trim() ?? ''
-  // Defense in depth: even an older cached API response must not render
-  // unchecked OCR as the literal wording of an edition.
-  const text = isPdfLocator ? '' : (originalPassage || translatedPassage)
+  const text = originalPassage || translatedPassage
   const roleInfo = hit.content_role ? CONTENT_ROLE_LABELS[hit.content_role] : null
   const pdfHref = hit.book_file_id == null
     ? null
     : (() => {
         const params = new URLSearchParams({ file: getPdfUrl(hit.book_file_id!) })
         if (hit.pdf_page != null) params.set('page', String(hit.pdf_page))
-        const sourceExcerpt = isPdfLocator ? '' : originalPassage.replace(/\s+/g, ' ').slice(0, 700)
+        const sourceExcerpt = originalPassage.replace(/\s+/g, ' ').slice(0, 700)
         if (sourceExcerpt) params.set('quote', sourceExcerpt)
         return `/viewer/pdf?${params.toString()}`
       })()
@@ -125,28 +143,19 @@ function SearchResultCard({ hit, query }: { hit: AcervoSearchResult; query: stri
           )}
           <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] text-texto-terciario">
             {/* Content type badge */}
-            {!isPdfLocator && roleInfo ? (
+            {roleInfo ? (
               <span className={`rounded border px-1.5 py-0.5 text-[9px] font-semibold ${roleInfo.cls}`}>
                 {roleInfo.label}
               </span>
-            ) : !isPdfLocator ? (
+            ) : (
               <span className="rounded border border-dourado/20 bg-dourado/8 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-dourado/80">
                 Trecho da obra
               </span>
-            ) : (
-              <span className="rounded border border-dourado/20 bg-dourado/8 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-dourado/80">
-                Página no PDF
-              </span>
             )}
             {/* Match type */}
-            {!isPdfLocator && hit.match_type === 'semantic' && (
+            {hit.match_type === 'semantic' && (
               <span className="rounded border border-emerald-800/40 bg-emerald-950/20 px-1.5 py-0.5 text-[9px] font-semibold text-emerald-300">
                 Correspondência semântica
-              </span>
-            )}
-            {isPdfLocator && (
-              <span className="rounded border border-amber-800/35 bg-amber-950/20 px-1.5 py-0.5 text-[9px] font-semibold text-amber-300">
-                {hit.source_fidelity_label}
               </span>
             )}
             {/* Matched token (when different from query) */}
@@ -173,7 +182,7 @@ function SearchResultCard({ hit, query }: { hit: AcervoSearchResult; query: stri
               href={pdfHref}
               className="rounded border border-dourado/30 px-2 py-1 text-[10px] font-medium text-dourado transition-colors hover:bg-dourado/10"
             >
-              {isPdfLocator ? 'Conferir no PDF' : 'Abrir PDF'}
+              Abrir PDF
             </Link>
           )}
           {hit.book_id != null && (
@@ -624,14 +633,11 @@ export default function LibraryView({
   const [lastAcervoCollection, setLastAcervoCollection] = useState<'patristica' | 'all'>('patristica')
   const [bibleQuery, setBibleQuery] = useState('')
   const [acervoResults, setAcervoResults] = useState<AcervoSearchResult[]>([])
-  const [contentReadableTotal, setContentReadableTotal] = useState(0)
   const [contentNextCursor, setContentNextCursor] = useState<string | null>(null)
   const [acervoLoading, setAcervoLoading] = useState(false)
   const [contentLoadingMore, setContentLoadingMore] = useState(false)
   const [contentLoadMoreError, setContentLoadMoreError] = useState('')
   const [acervoError, setAcervoError] = useState('')
-  const [totalMatchingPages, setTotalMatchingPages] = useState(0)
-  const [totalMatchingWorks, setTotalMatchingWorks] = useState(0)
   const [expandedTerms, setExpandedTerms] = useState<string[]>([])
   const [lastAcervoQuery, setLastAcervoQuery] = useState('')
   const contentInputRef = useRef<HTMLInputElement>(null)
@@ -689,19 +695,16 @@ export default function LibraryView({
     setAcervoLoading(true)
     setAcervoError('')
     setAcervoResults([])
-    setContentReadableTotal(0)
+    setContentLoadingMore(false)
     setContentNextCursor(null)
     setContentLoadMoreError('')
-    setTotalMatchingPages(0)
-    setTotalMatchingWorks(0)
     setExpandedTerms([])
     setLastAcervoQuery(trimmed)
     setLastAcervoCollection(acervoCollection)
     try {
       // quotes_only=true uses the lexical scan with theological variant
       // expansion (e.g. "Eucaristia" → "Eucharistia" for Migne Latin chunks).
-      // For patrística, the backend also includes OCR locators as highlighted
-      // excerpt cards. For todo o acervo, strict verified-text gate applies.
+      // Patrística also returns OCR page coordinates without quotable text.
       // Return the first cards quickly on mobile, then the cursor effect below
       // continues loading the complete patristic result set in the background.
       // A 200-row first response took several seconds on cellular devices.
@@ -714,14 +717,9 @@ export default function LibraryView({
       })
       if (acervoRequestSeq.current !== requestSeq) return
       setAcervoResults(res.results)
-      setContentReadableTotal(
-        res.results.filter(hit => hit.source_fidelity !== 'unverified_ocr' && hit.text.trim()).length,
-      )
       setContentNextCursor(res.next_cursor ?? null)
-      setTotalMatchingPages(res.total_matching_pages ?? 0)
-      setTotalMatchingWorks(res.total_matching_works ?? 0)
       setExpandedTerms(res.expanded_terms ?? [])
-      if (res.results.length === 0) {
+      if (res.results.length === 0 && !res.next_cursor) {
         setAcervoError(
           acervoCollection === 'patristica'
             ? 'Nenhuma citação dos Padres da Igreja foi encontrada. Tente "Todo o acervo" para buscar em todos os documentos.'
@@ -767,23 +765,7 @@ export default function LibraryView({
       })
       if (acervoRequestSeq.current !== requestSeq) return
 
-      setAcervoResults(current => {
-        const identities = new Set(current.map(searchResultIdentity))
-        const appended = res.results.filter(hit => {
-          const identity = searchResultIdentity(hit)
-          if (identities.has(identity)) return false
-          identities.add(identity)
-          return true
-        })
-        const combined = [...current, ...appended]
-        // BUG FIX: count only readable (verified) hits, not OCR locators.
-        // combined.length previously included unverified_ocr locator pages,
-        // causing "254 trechos exibidos" when only 9 readable cards rendered.
-        setContentReadableTotal(
-          combined.filter(hit => hit.source_fidelity !== 'unverified_ocr' && Boolean(hit.text.trim())).length
-        )
-        return combined
-      })
+      setAcervoResults(current => [...current, ...res.results])
       setContentNextCursor(res.next_cursor ?? null)
     } catch (err: unknown) {
       if (acervoRequestSeq.current !== requestSeq) return
@@ -813,12 +795,13 @@ export default function LibraryView({
     if (
       lastAcervoCollection === 'patristica'
       && contentNextCursor
+      && !contentLoadMoreError
       && !contentLoadingMore
       && !acervoLoading
     ) {
       void showMoreContentResults()
     }
-  }, [lastAcervoCollection, contentNextCursor, contentLoadingMore, acervoLoading, showMoreContentResults])
+  }, [lastAcervoCollection, contentNextCursor, contentLoadMoreError, contentLoadingMore, acervoLoading, showMoreContentResults])
 
   const runBibleSearch = useCallback(async (ref: string) => {
     const trimmed = ref.trim()
@@ -909,23 +892,29 @@ export default function LibraryView({
     }
   }, [loadSearchUsage])
 
-  const switchSearchMode = useCallback((mode: SearchMode) => {
+  const clearSearchResults = useCallback(() => {
     acervoRequestSeq.current += 1
     acervoAbortRef.current?.abort()
     acervoAbortRef.current = null
+    setAcervoLoading(false)
+    setAcervoResults([])
+    setContentNextCursor(null)
+    setContentLoadMoreError('')
+    setContentLoadingMore(false)
+    setAcervoError('')
+  }, [])
+
+  const switchSearchMode = useCallback((mode: SearchMode) => {
+    clearSearchResults()
     cccRequestSeq.current += 1
     cccAbortRef.current?.abort()
     cccAbortRef.current = null
     cccRequestInFlight.current = false
-    setAcervoLoading(false)
     setCccLoading(false)
-    setAcervoResults([])
-    setContentReadableTotal(0)
-    setAcervoError('')
     setCccError('')
     setSearchMode(mode)
     if (mode !== 'catalogo') void loadSearchUsage()
-  }, [loadSearchUsage])
+  }, [clearSearchResults, loadSearchUsage])
 
 
   const visibleBooks = sortBooks(filterBooks(books, query, scope), sortMode)
@@ -937,9 +926,7 @@ export default function LibraryView({
   const patristicCount = Object.values(library.patristica).reduce((sum, items) => sum + items.length, 0)
   const saintWorksCount = countAuthorBooks(library.obras_santos)
   const documentCount = countDocumentos(library.documentos)
-  const readableAcervoResults = acervoResults.filter(
-    hit => hit.source_fidelity !== 'unverified_ocr' && Boolean(hit.text.trim()),
-  )
+  const { readable, locators, workCount, summary } = groupAcervoResults(acervoResults)
   const sectionCount: Record<Section, number> = {
     patristica: patristicCount,
     autores: catalog.filter(entry => entry.book_count > 0).length,
@@ -1103,10 +1090,7 @@ export default function LibraryView({
                   onClick={() => {
                     if (acervoCollection !== key) {
                       setAcervoCollection(key)
-                      setAcervoResults([])
-                      setContentReadableTotal(0)
-                      setContentNextCursor(null)
-                      setAcervoError('')
+                      clearSearchResults()
                     }
                   }}
                   className={`rounded-full border px-3 py-0.5 text-[11px] font-medium transition-colors ${
@@ -1133,10 +1117,7 @@ export default function LibraryView({
                   onClick={() => {
                     if (acervoMode !== key) {
                       setAcervoMode(key)
-                      setAcervoResults([])
-                      setContentReadableTotal(0)
-                      setContentNextCursor(null)
-                      setAcervoError('')
+                      clearSearchResults()
                     }
                   }}
                   className={`rounded border px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide transition-colors ${
@@ -1209,41 +1190,15 @@ export default function LibraryView({
             </div>
           )}
 
-          {isLoggedIn && !acervoLoading && acervoResults.length > 0 && (
+          {isLoggedIn && !acervoLoading && (acervoResults.length > 0 || contentNextCursor || contentLoadMoreError) && (
             <div className="space-y-3">
               <div className="space-y-1">
-                <p className="text-xs text-texto-terciario">
-                  {/* Pagination: "Exibindo 1–N de TOTAL" */}
-                  Exibindo{' '}
-                  <span className="font-medium text-texto">
-                    1–{contentReadableTotal}{contentNextCursor ? '+' : ''}
-                  </span>{' '}
-                  {totalMatchingPages > 0 && contentReadableTotal < totalMatchingPages ? (
-                    <>
-                      de{' '}
-                      <span className="font-medium text-dourado">{totalMatchingPages}</span>{' '}
-                      {totalMatchingPages === 1 ? 'correspondência' : 'correspondências'}
-                    </>
-                  ) : (
-                    <>
-                      {contentReadableTotal === 1 ? 'resultado' : 'resultados'}
-                    </>
-                  )}
-                  {totalMatchingWorks > 0 && (
-                    <>
-                      {' · '}
-                      <span className="font-medium text-dourado">{totalMatchingWorks}</span>{' '}
-                      {totalMatchingWorks === 1 ? 'obra' : 'obras'}
-                    </>
-                  )}{' '}
-                  para{' '}
+                <p role="status" className="text-xs text-texto-secundario">
+                  <span className="font-medium text-texto">{summary}</span>
+                  {workCount > 0 && <> · {workCount} {workCount === 1 ? 'obra' : 'obras'}</>}
+                  {' '}para{' '}
                   <span className="font-medium text-texto">&ldquo;{lastAcervoQuery}&rdquo;</span>
                 </p>
-                {totalMatchingPages > 0 && contentReadableTotal < totalMatchingPages && !contentNextCursor && (
-                  <p className="text-[10px] text-texto-terciario">
-                    {totalMatchingPages - contentReadableTotal} {totalMatchingPages - contentReadableTotal === 1 ? 'página adicional localizada' : 'páginas adicionais localizadas'} por OCR — abrir PDF para ler o texto original.
-                  </p>
-                )}
                 {expandedTerms.length > 1 && (
                   <p className="text-xs text-texto-terciario">
                     Termos buscados:{' '}
@@ -1256,17 +1211,24 @@ export default function LibraryView({
                   </p>
                 )}
               </div>
-              {readableAcervoResults.length === 0 && !contentNextCursor && (
-                <div className="rounded-lg border border-fundo-borda bg-fundo-card p-4 text-xs text-texto-terciario">
-                  Todas as {totalMatchingPages} páginas encontradas estão em formato OCR não conferido.
-                  Os PDFs estão disponíveis para leitura direta, mas o texto ainda não foi verificado para exibição aqui.
-                </div>
-              )}
-              {readableAcervoResults.map(hit => (
+              {readable.map(hit => (
                 <SearchResultCard key={hit.chunk_id} hit={hit} query={lastAcervoQuery} />
               ))}
+              {locators.length > 0 && (
+                <details open={readable.length === 0} className="rounded-lg border border-fundo-borda bg-fundo-card p-4">
+                  <summary className="cursor-pointer text-sm font-medium text-dourado">
+                    Conferir páginas sem transcrição revisada
+                  </summary>
+                  <p className="my-2 text-xs text-texto-secundario">
+                    O OCR indica possíveis ocorrências. Confira a redação no original antes de citar.
+                  </p>
+                  <div className="divide-y divide-fundo-borda">
+                    {locators.map(hit => <OcrPageLink key={hit.chunk_id} hit={hit} />)}
+                  </div>
+                </details>
+              )}
               {contentNextCursor && (
-                lastAcervoCollection === 'patristica' ? (
+                lastAcervoCollection === 'patristica' && !contentLoadMoreError ? (
                   <p className="py-2 text-center text-xs text-texto-terciario">
                     {contentLoadingMore ? 'Localizando mais trechos patrísticos…' : 'Aguardando carregamento…'}
                   </p>
@@ -1279,7 +1241,7 @@ export default function LibraryView({
                   >
                     {contentLoadingMore
                       ? 'Carregando próximas páginas…'
-                      : 'Carregar mais trechos'}
+                      : contentLoadMoreError ? 'Tentar carregar novamente' : 'Carregar mais trechos'}
                   </button>
                 )
               )}
