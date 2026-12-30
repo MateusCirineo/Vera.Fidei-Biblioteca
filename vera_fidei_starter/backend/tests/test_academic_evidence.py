@@ -149,6 +149,20 @@ def test_quotation_marks_alone_do_not_make_a_source_editorial(case):
     assert result.reference.is_primary_source and result.author
 
 
+@pytest.mark.parametrize("heading,number,primary", [
+    ("Introdução", "1. ", True), ("Introdução do editor", "1. ", False), ("Introdução", "", False),
+])
+def test_an_authors_numbered_opening_is_distinct_from_an_editorial_introduction(case, heading, number, primary):
+    title = "Primeiro livro a um amigo"
+    text = f"{title}\n{heading}\n{number}Meu amigo, escuta. {CLAIM}."
+    hits = case.source(WRITER, text)
+    with case.session() as db:
+        row = db.get(vf.Chunk, hits[0].chunk_id)
+        toc = (WRITER, title, heading)
+        assert vf._provenance(row.book, row, text, text.index(CLAIM), toc)[1] is primary
+        assert vf._provenance(row.book, row, text, text.index(CLAIM), (WRITER, heading))[1] is False
+
+
 @pytest.mark.parametrize("omitted", [False, True])
 def test_misplaced_section_number_in_an_old_index_requires_the_pdf(case, tmp_path, omitted):
     from pathlib import Path

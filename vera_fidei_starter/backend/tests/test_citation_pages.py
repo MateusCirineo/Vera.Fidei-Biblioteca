@@ -47,6 +47,37 @@ def test_selects_the_query_ahead_of_a_closer_variant_and_records_its_section(tmp
     assert found.text[found.span[1]:].startswith(". Depois.")
 
 
+def test_bookmarks_below_the_passage_cannot_rename_the_previous_section(tmp_path):
+    path = make_pdf(tmp_path / "two-sections.pdf", [
+        "Parte primeira\nO início do argumento.",
+        "Ainda pertence à primeira parte.\nParte segunda\nChegou a hora de partir.\n"
+        "Parte terceira\nO novo capítulo trata do amor.",
+    ], [[1, "Obra", 1], [2, "Parte primeira", 1], [2, "Parte segunda", 2],
+        [2, "Parte terceira", 2]])
+    for quote, title in [
+        ("Ainda pertence à primeira parte", "Parte primeira"),
+        ("Chegou a hora de partir", "Parte segunda"),
+        ("O novo capítulo trata do amor", "Parte terceira"),
+    ]:
+        hit = locate_passage(path, quote, "", 2)
+        assert hit.page == 2 and hit.toc == ("Obra", title)
+
+
+def test_passage_spanning_pages_keeps_the_heading_at_its_first_word(tmp_path):
+    path = make_pdf(tmp_path / "continuation.pdf", [
+        "Parte primeira\nNa caridade encontramos", "a verdadeira paz.\nParte segunda\nOutra questão.",
+    ], [[1, "Parte primeira", 1], [1, "Parte segunda", 2]])
+    hit = locate_passage(path, "Na caridade encontramos a verdadeira paz", "", 2)
+    assert hit.page == 1 and hit.toc == ("Parte primeira",)
+
+
+def test_reference_to_a_heading_in_prose_does_not_move_the_bookmark(tmp_path):
+    path = make_pdf(tmp_path / "inline.pdf", [
+        "Parte primeira", "O texto já começou. Como veremos na Parte segunda, o tema é recorrente.",
+    ], [[1, "Parte primeira", 1], [1, "Parte segunda", 2]])
+    assert locate_passage(path, "O texto já começou", "", 2).toc == ("Parte segunda",)
+
+
 @pytest.mark.parametrize("query, source, reason", [
     ("Mortal e poderoso", "Deus é imortal e poderoso.", "word_boundary"),
     ("Doente durante 13 anos", "Doente durante 12 anos.", "number"),

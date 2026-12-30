@@ -56,11 +56,21 @@ def _window(path: str, mtime_ns: int, size: int, first: int, last: int):
         return len(doc), doc.get_toc(), pages
 
 
-def _section(toc, pages: dict[int, str], page: int) -> tuple[str, ...]:
+def _section(toc, pages: dict[int, str], page: int, position: int) -> tuple[str, ...]:
     stack = []
     last_heading = 0
+    # A bookmark points to a page, not necessarily to its first line. Only a
+    # standalone printed heading locates the boundary within that page.
+    headings = {}
+    if toc:
+        for line in re.finditer(r"[^\n]+", pages.get(page, "")):
+            key = normalize(line[0], keep_numbers=True)
+            if key:
+                headings.setdefault(key, line.start())
     for depth, title, number in toc:
         if not 1 <= number <= page:
+            continue
+        if number == page and headings.get(normalize(title, keep_numbers=True), 0) > position:
             continue
         last_heading = max(last_heading, number)
         while stack and stack[-1][0] >= depth:
@@ -145,9 +155,10 @@ def _on_page(pages, toc, number, query, excerpt, accept=None):
     before = previous + "\n" if previous and span[0] - start < 240 else ""
     after = "\n" + following if following and end - span[1] < 240 else ""
     offset = len(before) - start
+    position = span[0] - start if page == number else span[0] + offset
     return LocatedPassage(
         page, before + current + after, (span[0] + offset, span[1] + offset),
-        _section(toc, pages, page), conflict, match.exact_span is not None,
+        _section(toc, pages, page, position), conflict, match.exact_span is not None,
     )
 
 

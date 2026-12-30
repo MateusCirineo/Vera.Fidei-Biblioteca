@@ -275,6 +275,14 @@ def _provenance(book, chunk, text: str, start: int, toc: tuple[str, ...] = (), *
                 page: int | None = None) -> tuple[str | None, bool]:
     """Identify who owns this passage. A name mentioned in prose is not an attribution."""
     headings = toc
+    # A numbered first paragraph under an addressed book can be the author's
+    # own introduction. Require both the nested outline and the printed lines.
+    if len(toc) >= 2 and _normalize_for_search(toc[-1]) == "introducao":
+        parent = _normalize_for_search(toc[-2])
+        if re.fullmatch(r"(?:primeiro|segundo|terceiro|quarto|quinto) livro (?:a|ao|aos|contra) \w+(?: \w+){0,4}", parent):
+            opening = re.compile(r"^" + re.escape(toc[-2].strip()) + r"\s*\nIntrodução\s*\n1[.)]\s", re.M | re.I)
+            if opening.search(text, 0, start):
+                headings = toc[:-1]
     if page is None or page == chunk.pdf_page:
         headings = (*headings, chunk.chapter_or_section or "")
     editorial = any(_EDITORIAL_HEADING.match(_normalize_for_search(h)) for h in headings)
