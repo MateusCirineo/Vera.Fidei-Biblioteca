@@ -201,7 +201,8 @@ def _polarities(words: list[str], common: set[str]) -> dict[str, set[bool]]:
     return result
 
 
-def _terms(words: list[str]) -> set[str]:
+def content_terms(words: list[str]) -> set[str]:
+    """Distinct lexical anchors, excluding negators, quantities and function words."""
     return {w for w in words if quantity(w) is None} - _NEGATION - _FUNCTION_WORDS
 
 
@@ -216,7 +217,7 @@ def imperative_contrast(query: list[str], source: list[str]) -> bool:
         return False
     negative, positive = query[1], source[0]
     # Require the rest of the request verbatim. Do not stem arbitrary verbs.
-    if query[2:2 + tail] != source[1:1 + tail] or len(_terms(query[2:2 + tail])) < 3:
+    if query[2:2 + tail] != source[1:1 + tail] or len(content_terms(query[2:2 + tail])) < 3:
         return False
     for suffix, ending in (("ai", "eis"), ("ei", "ais"), ("i", "ais")):
         if positive.endswith(suffix) and negative.endswith(ending):
@@ -266,8 +267,8 @@ def _parallel_change(query: list[str], source: list[str], common: set[str]) -> s
         elif len(changes) != 1:
             continue
         end = changes[-1]
-        if (_terms([query[end]]) and _terms([part[end]])
-                and len(_terms(query) & _terms(part)) >= 5):
+        if (content_terms([query[end]]) and content_terms([part[end]])
+                and len(content_terms(query) & content_terms(part)) >= 5):
             return "wording"
     return None
 
@@ -324,7 +325,7 @@ def compare(query: str, source: str) -> Comparison:
         return literal
 
     words = normalized_query.split()
-    terms = _terms(words)
+    terms = content_terms(words)
     best_score = (0, 0)
     best = Comparison()
     # A submitted colon can connect a claim to its enumeration. Keep those
@@ -334,7 +335,7 @@ def compare(query: str, source: str) -> Comparison:
         start = bisect_left(offsets, match.start())
         end = bisect_left(offsets, match.end())
         sentence = normalized[start:end].split()
-        common = terms & _terms(sentence)
+        common = terms & content_terms(sentence)
         if not common or len(common) * 2 < len(terms):
             continue
         score = len(common), -abs(len(words) - len(sentence))

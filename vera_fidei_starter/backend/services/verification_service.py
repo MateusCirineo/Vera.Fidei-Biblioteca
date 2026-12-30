@@ -10,7 +10,7 @@ from langdetect import detect, LangDetectException
 from sqlalchemy import or_
 
 from services.citation_integrity import (
-    Comparison, compare, exact_span, imperative_contrast, quantity, normalize as _normalize_for_search,
+    Comparison, compare, content_terms, exact_span, imperative_contrast, quantity, normalize as _normalize_for_search,
     normalize_with_offsets as _normalize_for_search_with_offsets,
 )
 from services.citation_pages import locate_passage
@@ -675,7 +675,7 @@ def _comparable_difference(query: str, excerpt: str, conflict: str) -> bool:
     if conflict == "order":
         # Two nouns in a different order may just be a stylistic inversion.
         terms = [w for w in requested.split() if len(w) >= 3 and w not in {"para", "que", "com"}]
-        return len(set(terms)) >= 3 and set(terms) <= set(original.split())
+        return len(content_terms(terms)) >= 3 and set(terms) <= set(original.split())
 
     def skeleton(value):
         if conflict == "number":

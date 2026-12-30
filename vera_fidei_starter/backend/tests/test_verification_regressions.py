@@ -412,6 +412,15 @@ class VerificationRegressions(TestCase):
             self.assertIsNone(result.author)
             self.assertTrue(self.service.text_search.search.call_args.kwargs["phrase_only"])
 
+    def test_negator_is_not_a_third_content_word_for_an_inversion(self):
+        unrelated = self.source("Varios Padres Latinos", "Credo Spiritum sanctum, non factum, nec creatum, nec genitum.")
+        intro = self.source(IGNATIUS, "O credo diz genitum non factum, gerado não criado.", primary=False)
+        self.service.text_search.search.side_effect = [unrelated, intro]
+        result = self.verify(IGNATIUS, "genitum non factum", unrelated)
+        self.assertEqual(result.status_code, "CITADA_EM_TEXTO_SECUNDARIO")
+        self.assertIsNone(result.author)
+        self.assertEqual(result.matched_excerpt, "genitum non factum")
+
     def test_negative_preserved_in_translation_and_in_original_portuguese(self):
         for translated in (False, True):
             with self.subTest(translated=translated):
