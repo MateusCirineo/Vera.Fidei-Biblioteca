@@ -17,6 +17,11 @@ and services/citation_variants.py. Unchanged modules may come from the installat
 Use --extended in place of --variants to include all 90 cases. Also provide
 the candidate search/text_search.py to test the new targeted author search.
 Greek test inputs are independent controls, not translations added to the database.
+
+Use --controls for the original 90 plus 18 context checks. After both runs,
+--controls --explanations lists the IDs whose explanations changed, without
+printing any free text. These digests append the explanation to the five
+comparison fields and case ID. Ordinary summary digests remain unchanged.
 """
 import argparse
 import hashlib
@@ -108,13 +113,42 @@ LANGUAGE_QUERIES = (
 )
 
 
-def additions(variants, extended=False):
-    if extended:
-        return EXTRA_QUERIES + VARIANT_QUERIES + AUTHOR_QUERIES + LANGUAGE_QUERIES
+# Inputs include intentional edits and swapped authors, not authenticity claims.
+# Notes: Explicação das Cartas p. 68 and A Mentira p. 114 (see also A1, V01, V02).
+# Commentaries: Catena Aurea IV p. 421 and Comentários a São João III p. 399.
+_CHRYSOSTOM = "Grande é o amor e mais forte que o fogo"
+_PETER = "Ele controla a sua ousadia, mas não destrói a sua esperança"
+_DELAY = "Com isso, ele lhe impôs um adiamento, mas não lhe tirou as esperanças"
+CONTEXT_QUERIES = (
+    ("Q01", "Santo Agostinho", "Ama e faz o que queres", None),
+    ("Q02", "São João Crisóstomo", "Ama e faze o que queres", None),
+    ("Q03", "Santo Agostinho", "Ama e faz o que quiseres sem ouvir a tua consciência", None),
+    ("Q04", "Santo Agostinho", "Ama e faze o que quiseres sem ouvir a tua consciência", None),
+    ("Q05", "Santo Agostinho", "Ama e faze o que queres sem ouvir a tua consciência", None),
+    ("Q06", "São João Crisóstomo", _CHRYSOSTOM, None),
+    ("Q07", "Santo Agostinho", _CHRYSOSTOM, None),
+    ("Q08", "Santo Agostinho", _PETER, None),
+    ("Q09", "São João Crisóstomo", _PETER, None),
+    ("Q10", "Santo Agostinho", "não destrói a sua esperança", None),
+    ("Q11", "Santo Agostinho", "destrói a sua esperança", None),
+    ("Q12", "Santo Agostinho", _PETER.replace("não ", ""), None),
+    ("Q13", "Santo Agostinho", _PETER.replace("Ele", "O amor"), None),
+    ("Q14", "Santo Agostinho", "O amor não destrói a sua esperança", None),
+    ("Q15", "Santo Agostinho", "não lhe tirou as esperanças", None),
+    ("Q16", "Santo Agostinho", _DELAY, None),
+    ("Q17", "Santo Agostinho", _DELAY.replace("não ", ""), None),
+    ("Q18", "Santo Agostinho", _DELAY.replace("ele", "o amor"), None),
+)
+
+
+def additions(variants, extended=False, controls=False):
+    if extended or controls:
+        extra = EXTRA_QUERIES + VARIANT_QUERIES + AUTHOR_QUERIES + LANGUAGE_QUERIES
+        return extra + CONTEXT_QUERIES if controls else extra
     return EXTRA_QUERIES + VARIANT_QUERIES if variants else EXTRA_QUERIES
 
 
-def run(mode, variants=False, extended=False):
+def run(mode, variants=False, extended=False, controls=False):
     installed = Path.cwd()
     review = Path(__file__).resolve().parent.parent
     sys.path.insert(0, str(installed))
@@ -128,6 +162,10 @@ def run(mode, variants=False, extended=False):
         for name in ("services.citation_integrity", "services.citation_pages",
                      "search.text_search", "utils.author_detection"):
             candidate = root.joinpath(*name.split(".")).with_suffix(".py")
+            # Older deployments implement both checks in verification_service.
+            # Never import a helper from the candidate to fill that gap.
+            if mode == "prod" and name.startswith("services.") and not candidate.is_file():
+                continue
             modules[name] = root if candidate.is_file() else installed
     elif (review / "utils" / "author_detection.py").is_file():
         modules["utils.author_detection"] = root
@@ -144,7 +182,7 @@ def run(mode, variants=False, extended=False):
     sys.path.insert(0, str(review / "scripts"))
     import check_citations
 
-    check_citations.QUERIES += additions(variants, extended)
+    check_citations.QUERIES += additions(variants, extended, controls)
     check_citations.run()
 
 
@@ -172,9 +210,16 @@ def summary(args):
     prod, test = read_results(args.prod), read_results(args.teste)
     ids = [row["id"] for row in prod]
     expected = "R1 R2 S1 S2 N1 N2 C3 C4 C1 C2 E1 E2 EX1 EX2 T1 T2 T3 I1 I2 A1 A2 A3 A4 M1 M2 D1 D2 H1 H2".split()
-    expected.extend(q[0] for q in additions(args.variants, args.extended))
+    expected.extend(q[0] for q in additions(args.variants, args.extended, args.controls))
     if ids != expected or ids != [row["id"] for row in test]:
         raise ValueError(f"Expected {len(expected)} distinct cases in matching order.")
+    if args.explanations:
+        for mode, rows in (("prod", prod), ("teste", test)):
+            data = json.dumps([fields(row) + [row["author"], row["explanation"]] for row in rows])
+            print("SHA256", mode, hashlib.sha256(data.encode("utf-8")).hexdigest())
+        changed = [a["id"] for a, b in zip(prod, test) if a["explanation"] != b["explanation"]]
+        print("EXPLANATIONS", len(changed), *changed)
+        return
     if args.size < 1 or args.summary < 1 or (args.summary - 1) * args.size >= len(ids):
         raise ValueError("Invalid page or page size.")
     start = (args.summary - 1) * args.size
@@ -194,22 +239,24 @@ def summary(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", nargs="?", choices=("prod", "teste"))
-    parser.add_argument("--summary", type=int, metavar="PAGE")
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument("mode", nargs="?", choices=("prod", "teste"))
+    action.add_argument("--summary", type=int, metavar="PAGE")
+    action.add_argument("--explanations", action="store_true", help="List IDs with changed explanations")
     parser.add_argument("--size", type=int, default=16)
     parser.add_argument("--authors", action="store_true")
     parser.add_argument("--variants", action="store_true", help="Append the 11 Augustine controls (72 total)")
     parser.add_argument("--extended", action="store_true", help="Add authors and languages to the 72 (90 total)")
+    parser.add_argument("--controls", action="store_true", help="Add context checks to the 90 (108 total)")
     parser.add_argument("--prod", type=Path, default=Path("prod"))
     parser.add_argument("--teste", type=Path, default=Path("teste"))
     args = parser.parse_args()
+    args.extended |= args.controls
     args.variants |= args.extended
-    if (args.mode is None) == (args.summary is None):
-        parser.error("Choose prod, teste or --summary PAGE.")
-    if args.summary is not None:
+    if args.mode is None:
         summary(args)
     else:
-        run(args.mode, args.variants, args.extended)
+        run(args.mode, args.variants, args.extended, args.controls)
 
 
 if __name__ == "__main__":
