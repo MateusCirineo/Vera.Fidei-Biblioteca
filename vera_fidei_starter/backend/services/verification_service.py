@@ -158,6 +158,33 @@ _CREDIT = re.compile(
 )
 
 
+_CATENA_HEADING = re.compile(
+    r"(?<!\w)(?:(?P<name>[A-ZÀ-ÖØ-Þ]{2,}(?:\s+[A-ZÀ-ÖØ-Þ]{2,}){0,5})\s*:"
+    r"|(?:Mateus|Marcos|Lucas|João)\s+\d{1,3}\s*:\s*\d+(?:\s*[–-]\s*\d+)?)"
+)
+
+
+def _catena_section(
+    text: str, span: tuple[int, int],
+) -> tuple[str, tuple[int, int], str | None] | None:
+    """Limit a passage to its local commentator, including unknown headings."""
+    left, right, name = 0, len(text), None
+    for heading in _CATENA_HEADING.finditer(text):
+        if heading.start() >= span[1]:
+            right = heading.start()
+            break
+        if heading.end() > span[0]:
+            return None
+        left = heading.start()
+        name = heading["name"]
+    lead = text[left:span[0]]
+    # The heading identifies the commentary, not words quoted inside it.
+    if (re.search(r'["“«][^"”»]*$', lead)
+            or re.search(r"\b(?:respondeu|disse|perguntou|escreveu|diz)(?:-lhe)?\s*:\s*[^;.!?]*$", lead, re.I)):
+        name = None
+    return text[left:right], (span[0] - left, span[1] - left), _registered_person(name) if name else None
+
+
 def _speech(text: str, start: int) -> tuple[str | None, bool]:
     """Return explicit credit and whether the surrounding attribution is denied."""
     lead = text[max(0, start - 480):start]
@@ -1146,11 +1173,25 @@ class VerificationService:
                 parallel = translation.text[slice(*translated.evidence_span)]
                 if _comparable_difference(query, parallel, translated.conflict):
                     conflict = conflict or translated.conflict
+        catena = bool(re.search(r"\bcatena aurea\b", _normalize_for_search(book.title or "")))
+        if catena:
+            if not (exact or known or conflict):
+                return None
+            section = _catena_section(text, span)
+            if not section:
+                return None
+            text, span, commentator = section
+            # A chunk-wide translation can include a different speaker.
+            translation, fidelity = None, None
         if accept and not accept(text, span):
             return None
         author, primary = _provenance(book, chunk, text, span[0], toc, page=page)
         credit = _speech(text, span[0])[0] if primary else None
-        if credit:
+        if catena:
+            credit = commentator if primary and not credit else None
+            author = book.canonical_author or book.author
+            primary = False
+        elif credit:
             primary = False
         author_match = _author_name_matches(payload.attributed_to, author)
         if known == "changed_quantity":
@@ -1197,9 +1238,40 @@ class VerificationService:
                     "a redação e a autoria permanecem sem confirmação.")
         return None
 
+    def _commentary_hint(self, payload, language):
+        """An omitted possessive can locate context, never supply a missing subject."""
+        clause = re.fullmatch(
+            r"(?:(?:o|a) \w+ não )?(\w{4,}) (a|o) (\w{4,})[.!]?",
+            " ".join(payload.quote.casefold().split()),
+        )
+        if not clause or language not in {"pt", "unknown"}:
+            return None
+        possessive = "sua" if clause[2] == "a" else "seu"
+        wording = f"não {clause[1]} {clause[2]} {possessive} {clause[3]}"
+        try:
+            hits = self.text_search.search(wording, attributed_to=payload.attributed_to, limit=6,
+                                           query_language=language, raise_on_error=True, phrase_only=True)
+        except AcervoSearchUnavailable:
+            return None
+        if not hits:
+            return None
+        parallel = self._evaluate(payload.model_copy(update={"quote": wording}), language,
+                                  {h.chunk_id: h.score for h in hits}, {})
+        ref = parallel.reference
+        if (parallel.status_code != "CITADA_POR_OUTRO_AUTOR" or not ref or not ref.pdf_page
+                or not parallel.matched_excerpt or parallel.matched_excerpt.casefold() != wording
+                or not parallel.context_before or not payload.attributed_to):
+            return None
+        return (f"Em {parallel.work}, p. {ref.pdf_page} do PDF, o trecho atribuído a "
+                f"{payload.attributed_to} inclui “{parallel.matched_excerpt}”. "
+                "Confira o sujeito, a negação e o possessivo no contexto. Esse paralelo não "
+                "confirma a formulação consultada nem sua autoria.")
+
     def _diagnose_missing(self, payload, language, result, *, seen=()):
         """Try one bounded parallel after the full query has exhausted all searches."""
         words = list(re.finditer(r"\w+", payload.quote))
+        if len(words) in {3, 6} and (hint := self._commentary_hint(payload, language)):
+            return result.model_copy(update={"explanation": hint})
         if len(words) <= 4:
             return result.model_copy(update={"explanation": (
                 "O fragmento é curto e não foi confirmado. Inclua mais contexto, como o sujeito, "
@@ -1526,6 +1598,10 @@ class VerificationService:
         start, end = hit.span
         before = " ".join(hit.text[:start].split())[-600:]
         after = " ".join(hit.text[end:].split())[:600]
+        if (hit.exact and not hit.conflict and len(re.findall(r"\w+", hit.excerpt)) <= 5
+                and before and not re.search(r"[.!?…]\s*$", before)):
+            explanation += (" A correspondência abrange só o fragmento. Confira no contexto "
+                            "o sujeito da frase e eventuais negações antes de citar.")
         moved = hit.page != chunk.pdf_page
         translation = hit.translation
         label = book.source_label
