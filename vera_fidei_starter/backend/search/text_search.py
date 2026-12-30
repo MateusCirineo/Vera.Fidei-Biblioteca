@@ -404,19 +404,20 @@ class TextSearchClient:
 
         try:
             resp = self.es.search(index=ES_INDEX, body=body)
+            if resp.get("timed_out") or resp.get("_shards", {}).get("failed"):
+                raise AcervoSearchUnavailable("Incomplete citation search")
+            return [
+                TextSearchHit(
+                    chunk_id=hit["_source"]["chunk_id"],
+                    score=hit["_score"],
+                    excerpt=hit["_source"].get("text", "")[:350],
+                )
+                for hit in resp["hits"]["hits"]
+            ]
         except Exception as exc:
             if raise_on_error:
                 raise AcervoSearchUnavailable("Citation search failed") from exc
             return []
-
-        hits = []
-        for hit in resp["hits"]["hits"]:
-            hits.append(TextSearchHit(
-                chunk_id=hit["_source"]["chunk_id"],
-                score=hit["_score"],
-                excerpt=hit["_source"].get("text", "")[:350],
-            ))
-        return hits
 
     def search_in_chunks(self, query: str, chunk_ids: list[int], limit: int = 10) -> tuple[list[TextSearchHit], bool]:
         """Search a writer's scope, including chunks indexed under an anthology.
