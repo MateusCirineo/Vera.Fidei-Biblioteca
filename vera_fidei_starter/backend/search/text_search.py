@@ -187,6 +187,39 @@ def _strip_accents(text: str) -> str:
     return "".join(c for c in normalized if not unicodedata.combining(c))
 
 
+_PT_MARKS = {"a": "áâãà", "e": "éê", "i": "í", "o": "óôõ", "u": "ú", "c": "ç"}
+
+
+def _accent_phrase(query: str) -> dict | None:
+    """Find contiguous words in old text-only documents without reindexing.
+
+    Enumerate accent positions within each token, never combinations across
+    tokens. A candidate must still pass source, wording and context checks.
+    """
+    words = re.findall(r"\w+", unicodedata.normalize("NFC", query.lower()))
+    if not (3 <= len(words) <= 16 and any(len(w) >= 4 for w in words)):
+        return None
+    if any(len(w) > 32 or not re.fullmatch(r"[a-záâãàéêíóôõúç0-9]+", w) for w in words):
+        return None
+    clauses = []
+    count = 0
+    for word in words:
+        terms = [word]
+        if word.isascii() and len(word) >= 3:
+            for i, letter in enumerate(word):
+                terms.extend(word[:i] + mark + word[i + 1:] for mark in _PT_MARKS.get(letter, ""))
+            if word.endswith(("cao", "coes")):
+                terms.append(word[:-3] + "ção" if word.endswith("cao") else word[:-4] + "ções")
+        count += len(terms)
+        if count > 128:
+            return None
+        items = [{"span_term": {"text": term}} for term in terms]
+        clauses.append(items[0] if len(items) == 1 else {"span_or": {"clauses": items}})
+    if count == len(words):
+        return None
+    return {"span_near": {"clauses": clauses, "slop": 0, "in_order": True, "boost": 0.25}}
+
+
 def _tokens(text: str) -> list[str]:
     return _TOKEN_RE.findall(_strip_accents(text))
 
@@ -403,6 +436,8 @@ class TextSearchClient:
                     "query": _strip_accents(query), "slop": 0, "boost": 0.5,
                 }}},
             ]}}
+            if legacy := _accent_phrase(query):
+                required["dis_max"]["queries"].append(legacy)
         body = {
             "query": {
                 "bool": {
@@ -559,6 +594,8 @@ class TextSearchClient:
                     "boost": 2.0,
                 }
             }]
+        if literal_candidates_only and include_page_counts and (legacy := _accent_phrase(original_query)):
+            query_alternatives.append(legacy)
         if not literal_candidates_only and len(original_tokens) >= 2:
             query_alternatives.insert(0, {
                 "multi_match": {

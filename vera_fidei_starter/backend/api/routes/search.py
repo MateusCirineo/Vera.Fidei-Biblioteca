@@ -286,16 +286,20 @@ def _enrich_with_db(
         related = getattr(hit, "match_type", None) == "related"
         if related:
             # Never link a stale index hit to another file during an import.
-            if (stored_fidelity not in PUBLIC_SOURCE_FIDELITIES
-                    or not m.get("book_file_id") or not hit.pdf_page or hit.pdf_page < 1
+            if (not m.get("book_file_id") or not hit.pdf_page or hit.pdf_page < 1
                     or hit.pdf_page != m.get("pdf_page") or hit.book_id != m.get("book_id")
                     or hit.book_file_id not in (None, m["book_file_id"])
                     or not _literal_query_supported(related_text.get(hit.chunk_id), query)):
                 continue
             public_text = ""
-            fidelity = "source_text" if stored_fidelity == "source_text" else "verified_transcription"
-            fidelity_label = "Página relacionada"
-            source_warning = "Confira a página no PDF. A ocorrência não confirma a autoria da frase."
+            if stored_fidelity in PUBLIC_SOURCE_FIDELITIES:
+                fidelity = "source_text" if stored_fidelity == "source_text" else "verified_transcription"
+                fidelity_label = "Página relacionada"
+                source_warning = "Confira a página no PDF. A ocorrência não confirma a autoria da frase."
+            else:
+                fidelity = "unverified_ocr"
+                fidelity_label = "Página sugerida pelo índice"
+                source_warning = "Confira o PDF. O texto desta página ainda não foi verificado."
         elif verified is not None:
             # A full-page visual review is authoritative, but returning all
             # columns/footnotes makes one card dominate mobile screens. Keep
@@ -448,8 +452,13 @@ def _filter_quotable_hits_preserving_verified(
                 work_title=getattr(hit, "work_title", None),
                 pdf_page=getattr(hit, "pdf_page", None),
             )
-            if assessment.role in {
-                "toc",
+            phrase = normalize(matching_query, keep_numbers=True)
+            source = normalize(centered_source, keep_numbers=True)
+            start = source.find(phrase) if phrase else -1
+            embedded_note = start > 0 and numbered_note_lead(source[:start])
+            # Dense footnote numbers can resemble a table of contents. Only
+            # an editorial cue in unlabelled text may override that heuristic.
+            if (assessment.role == "toc" and (hit.chapter_or_section or not embedded_note)) or assessment.role in {
                 "bibliography",
                 "publisher_ad",
                 "digitization_boilerplate",
@@ -460,11 +469,7 @@ def _filter_quotable_hits_preserving_verified(
                 continue
             # Legacy index documents can lack the file ID. Resolve it only
             # after checking the current SQL chunk, book, page and wording.
-            phrase = normalize(matching_query, keep_numbers=True)
-            source = normalize(centered_source, keep_numbers=True)
-            start = source.find(phrase) if phrase else -1
-            if (chunk_id in restricted or assessment.role in {"notes", "introduction"}
-                    or (start > 0 and numbered_note_lead(source[:start]))):
+            if chunk_id in restricted or assessment.role in {"notes", "introduction"} or embedded_note:
                 restricted.add(chunk_id)
                 if (len(query.split()) >= 4 and hit.pdf_page and hit.pdf_page > 0
                         and hit.book_id):
@@ -573,6 +578,28 @@ def _filter_quotable_hits_preserving_verified(
         *readable,
         *locators[:remaining_slots],
     ]
+
+
+def _legacy_page_links(client, query, author, collection, patristic_ids, limit):
+    """One small locator-only pass for older documents missing fidelity metadata."""
+    if len(normalize(query, keep_numbers=True).split()) < 4 or limit < 1:
+        return []
+    page = client.search_acervo_page(
+        query=query, limit=min(12, limit), author_filter=author, collection_filter=collection,
+        patristic_book_ids=patristic_ids, literal_candidates_only=True, raise_on_error=True,
+    )
+    unchecked = _unverified_ocr_chunk_ids(page.hits)
+    links = []
+    for hit in page.hits:
+        if (hit.chunk_id not in unchecked or not hit.book_id or not hit.pdf_page
+                or not _literal_query_supported(hit.text, query)):
+            continue
+        if assess_content(hit.text, section=hit.chapter_or_section).role != "body":
+            continue
+        # The final SQL check uses the current chunk. Do not carry its OCR
+        # or translation to the client, even if the index changes meanwhile.
+        links.append(replace(hit, match_type="related", text="", translation_text=None))
+    return _deduplicate_hits_by_page(links)
 
 
 def _public_source_chunk_ids(hits: list) -> set[int]:
@@ -1380,6 +1407,12 @@ def search_chunks(
                 q or "",
                 re.UNICODE,
             ))
+            if (not cursor and not include_ocr and literal_scan.exhausted
+                    and not quotable_hits and query_word_count >= 4):
+                quotable_hits = _legacy_page_links(client, q, author, effective_collection, patristic_ids, limit)
+                if quotable_hits:
+                    literal_scan = replace(literal_scan, candidate_total=len(quotable_hits),
+                                           matching_works_es=len({h.book_id for h in quotable_hits}))
             if (
                 not cursor
                 and literal_scan.exhausted

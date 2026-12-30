@@ -38,8 +38,35 @@ def test_portuguese_phrase_can_find_folded_words_without_replacing_the_printed_t
     assert alternatives[0]["multi_match"]["query"] == "não destroi a sua esperanca"
     folded = alternatives[1]["match_phrase"]["literal_search_text"]
     assert folded["query"] == "nao destroi a sua esperanca" and folded["slop"] == 0
+    # The two hits on Catena p. 421 have only the accented, original field.
+    ordered = alternatives[2]["span_near"]
+    assert ordered["slop"] == 0 and ordered["in_order"]
+    def tokens(clause):
+        items = clause["span_or"]["clauses"] if "span_or" in clause else [clause]
+        return {item["span_term"]["text"] for item in items}
+    words = list(map(tokens, ordered["clauses"]))
+    assert len(words) == 5 and words[0] == {"não"}
+    assert {"destroi", "destrói"} <= words[1]
+    assert {"esperanca", "esperança"} <= words[-1]
+    assert "espero" not in words[-1]
     client.search("genitum non factum", query_language="la", phrase_only=True)
     assert "multi_match" in client.es.search.call_args.kwargs["body"]["query"]["bool"]["must"][0]
+
+
+def test_legacy_accent_search_is_bounded_and_shared_with_the_library():
+    from search.text_search import _accent_phrase
+
+    assert _accent_phrase("nao destroi a sua esperanca")
+    assert not _accent_phrase("e a o")
+    assert not _accent_phrase("destrói a " + "esperanca " * 30)
+    assert not _accent_phrase("θεος αγαπη εστιν")
+    assert not _accent_phrase("graca " + "a" * 900 + " Deus")
+    client = object.__new__(TextSearchClient)
+    query = "nao lhe tirou as esperancas"
+    body = client._build_acervo_es_body(query, ["text"], "", "", 8, original_query=query,
+                                        source_fidelities=["source_text"], literal_candidates_only=True,
+                                        include_page_counts=True)
+    assert _accent_phrase(query) in body["query"]["bool"]["must"][0]["bool"]["should"]
 
 
 def test_restricted_search_checks_index_coverage_and_ranks_the_phrase():

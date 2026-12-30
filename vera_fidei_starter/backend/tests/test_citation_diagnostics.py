@@ -130,14 +130,15 @@ def test_parallel_preserves_negation_across_pages(case):
     assert result.reference.pdf_page == 63 and "negação" in result.explanation
 
 
-def test_parallel_across_the_two_indexed_pages_keeps_the_second_object(case):
+@pytest.mark.parametrize("negative", ["não", "nao"])
+def test_parallel_across_the_two_indexed_pages_keeps_the_second_object(case, negative):
     hits = case.source(examples.AUGUSTINE,
                        "Pode-se conhecer algo ou nele acreditar, contudo pode-se não amá-lo; mas não se",
                        "pode amar o que não se conhece ou aquilo em que não se crê. Os santos", page=63)
     case.service.text_search.search.side_effect = lambda q, **kw: (
         hits[1:] if q == "pode amar o que não se conhece" and kw["phrase_only"] else []
     )
-    result = case.verify(examples.AUGUSTINE, "Podemos amar o que não conhecemos", hits)
+    result = case.verify(examples.AUGUSTINE, f"Podemos amar o que {negative} conhecemos", hits)
     assert result.status_code == "TEXTO_DIVERGENTE"
     assert result.reference.pdf_page == 63
     assert result.matched_excerpt.startswith("não se pode amar")

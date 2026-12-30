@@ -1337,7 +1337,7 @@ class VerificationService:
 
         # This impersonal construction preserves the object and the second negation.
         # Only a complete, attested negative clause can contradict the submitted one.
-        modal = re.fullmatch(r"podemos (\w+[aei]r) o que não (\w+e)mos[.!]?",
+        modal = re.fullmatch(r"podemos (\w+[aei]r) o que n[aã]o (\w+e)mos[.!]?",
                              " ".join(payload.quote.casefold().split()))
         if modal:
             phrase = f"não se pode {modal[1]} o que não se {modal[2]}"

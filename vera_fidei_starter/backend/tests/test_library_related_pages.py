@@ -83,6 +83,41 @@ def test_stale_words_do_not_locate_a_replaced_chunk(source):
     assert not locate(source)
 
 
+def test_number_density_cannot_hide_an_inline_note_or_reopen_an_index(source, monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setattr(search, "assess_content", lambda *args, **kwargs: SimpleNamespace(role="toc"))
+    inline, = locate(replace(source, chapter_or_section=None))
+    assert inline.match_type == "related" and not inline.text
+    assert not locate(replace(source, chapter_or_section="Índice"))
+    assert not locate(replace(source, text=QUERY + " 1 2 3", chapter_or_section=None))
+
+
+def test_old_text_only_page_is_rechecked_and_never_exposed_as_a_quote(source):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    client = Mock()
+    words = "Ele controla a sua ousadia, mas não destrói a sua esperança. Mas tu me seguirás depois."
+    query = "nao destroi a sua esperanca"
+    with search.SessionLocal.begin() as db:
+        chunk = db.get(Chunk, 30)
+        chunk.text, chunk.source_fidelity = words, "unverified"
+    hit = replace(source, text=words, chapter_or_section=None)
+    client.search_acervo_page.return_value = SimpleNamespace(hits=[hit], total=1, consumed=1)
+    def lookup(q):
+        return search._legacy_page_links(client, q, "", "", [], 5)
+    assert not lookup("esperanca")
+    assert not client.search_acervo_page.called
+    links = lookup(query)
+    result, = search._enrich_with_db(links, query=query, require_source_verified=True)
+    assert not result.text and not result.author and not result.matched_query
+    assert result.source_fidelity == "unverified_ocr"
+    assert (result.book_file_id, result.pdf_page) == (20, 68)
+    assert not lookup(query + " amanhã")
+    with search.SessionLocal.begin() as db:
+        db.get(Chunk, 30).text = "O trecho foi substituído."
+    assert not search._enrich_with_db(links, query=query, require_source_verified=True)
+
+
 def test_nonquotable_index_flag_yields_only_a_page_for_a_long_exact_phrase(source):
     client = object.__new__(TextSearchClient)
     def filters(query):
