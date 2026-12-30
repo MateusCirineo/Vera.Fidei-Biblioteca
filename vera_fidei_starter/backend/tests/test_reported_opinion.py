@@ -67,6 +67,32 @@ def test_editorial_report_does_not_imply_that_the_book_author_is_reporting():
     assert vf._provenance(book, chunk, AUGUSTINE, AUGUSTINE.index(CLAIM)) == (None, False)
 
 
+@pytest.mark.parametrize("subject,byline", [
+    ("Santo Agostinho", "Santo Agostinho de Hipona"),
+    ("São João Crisóstomo", "São João Crisóstomo"),
+])
+def test_subject_of_an_introductory_study_is_not_its_author(subject, byline):
+    book = Book(title=f"Introdução ao estudo de {subject} – Étienne Gilson",
+                author=byline, is_primary_source=True)
+    chunk = Chunk(chunk_author=byline)
+    assert vf._provenance(book, chunk, CLAIM, 0) == (None, False)
+    book.author = chunk.chunk_author = "Étienne Gilson"
+    assert vf._provenance(book, chunk, CLAIM, 0) == ("Étienne Gilson", True)
+
+
+def test_hypothetical_belief_is_not_an_assertion_by_the_narrator(verify_report):
+    # PDF 4272, p. 140. The example describes an imagined listener's belief.
+    lead = ("Por exemplo, suponhamos um homem convencido da verdade das doutri- "
+            "nas de Epicuro e, portanto, persuadido de que ")
+    result = verify_report(lead + CLAIM + ".", "Santo Agostinho", 140, "Santo Agostinho", CLAIM)
+    assert result.status_code == "CITADA_EM_TEXTO_SECUNDARIO"
+    assert not result.reference.is_primary_source and not result.author
+    assert "hipotético" in result.explanation
+    direct = verify_report(lead + "isso é verdade. Para mim, " + CLAIM + ".",
+                           "Santo Agostinho", 140, "Santo Agostinho", CLAIM)
+    assert direct.status_code == "CONFIRMADA_EXATA"
+
+
 @pytest.fixture
 def verify_report():
     case = examples.VerificationRegressions()

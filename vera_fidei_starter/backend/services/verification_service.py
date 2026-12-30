@@ -248,6 +248,14 @@ def _reported_inversion_context(text: str, span: tuple[int, int]) -> bool:
     return supported_context(text, span) and _reported_opinion(text, start) is not None
 
 
+def _hypothetical_belief(text: str, start: int) -> bool:
+    lead = text[max(0, start - 300):start]
+    return bool(re.search(
+        r"\b(?:suponhamos|imaginemos)\b[^.!?;:]{0,220}\b(?:persuadid|convencid)[oa]s?\s+de\s+que\s*$",
+        lead, re.I,
+    ))
+
+
 def _provenance(book, chunk, text: str, start: int, toc: tuple[str, ...] = (), *,
                 page: int | None = None) -> tuple[str | None, bool]:
     """Identify who owns this passage. A name mentioned in prose is not an attribution."""
@@ -255,6 +263,13 @@ def _provenance(book, chunk, text: str, start: int, toc: tuple[str, ...] = (), *
     if page is None or page == chunk.pdf_page:
         headings = (*headings, chunk.chapter_or_section or "")
     editorial = any(_EDITORIAL_HEADING.match(_normalize_for_search(h)) for h in headings)
+    # An imported byline can be the subject of a study instead of its writer.
+    title = re.split(r"\s+[–—-]\s+", book.title or "", maxsplit=1)[0]
+    study = re.match(r"^introducao ao estudo de (.+)$", _normalize_for_search(title))
+    if study and _author_name_matches(study[1], chunk.chunk_author or book.canonical_author or book.author):
+        return None, False
+    if _hypothetical_belief(text, start):
+        return None, False
     if not toc:
         # Some files have no outline. Their running header can include the author's name.
         head = _normalize_for_search(text[:min(start, 140)])
@@ -1559,7 +1574,10 @@ class VerificationService:
             elif not hit.primary:
                 result = ClassificationResult("CITADA_EM_TEXTO_SECUNDARIO", "Citada em texto secundário", "Baixa")
                 opinion = _reported_opinion(hit.text, hit.span[0])
-                if opinion:
+                if _hypothetical_belief(hit.text, hit.span[0]):
+                    explanation = ("A frase expressa a crença de uma pessoa em um exemplo hipotético. "
+                                   "O trecho não permite atribuir essa posição ao narrador. ")
+                elif opinion:
                     narrator = hit.author or "A obra consultada"
                     explanation = (f"{narrator} relata uma opinião de {opinion}. "
                                    "O relato não equivale a uma declaração do próprio narrador "
