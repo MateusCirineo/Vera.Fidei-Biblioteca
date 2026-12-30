@@ -27,6 +27,41 @@ def test_editorial_parallel_is_only_a_diagnostic(case, verb):
     assert "secundário" in result.explanation and "68" in result.explanation
 
 
+@pytest.mark.parametrize("verb", ["faz", "faze"])
+@pytest.mark.parametrize("page,lead,maxim,citation", [
+    (68, "59 Expressão semelhante, e anterior, à mais conhecida: “",
+     "Ama e faze o que quiseres", "” de In Iohannis euangelium tractatus 7,8. 60 Ou o amor que procede da fé."),
+    (114, "O que resulta na tão citada máxima agostiniana: “",
+     "Ama e faze o que queres", "” (Io. ep. tr. 7,8). Assim sendo, o problema da moralidade..."),
+])
+def test_editorial_reference_after_closing_quotes_keeps_the_partial_diagnostic(
+        case, verb, page, lead, maxim, citation):
+    hits = case.source(examples.AUGUSTINE, lead + maxim + citation, page=page)
+    if page == 114:
+        with case.session.begin() as db:
+            db.get(vf.Chunk, hits[0].chunk_id).chapter_or_section = "Notas"
+    for tail in ("com o dinheiro dos outros", "mesmo que isso prejudique o próximo"):
+        result = case.verify(examples.AUGUSTINE, f"Ama e {verb} o que quiseres {tail}", hits)
+        assert result.status_code == "NAO_ENCONTRADA"
+        assert not result.author and not result.reference and not result.matched_excerpt
+        assert maxim in result.explanation and tail in result.explanation
+        assert "secundário" in result.explanation and str(page) in result.explanation
+
+
+@pytest.mark.parametrize("after", [
+    "” (Io. ep. tr. 7,8), se não fizeres mal ao próximo.",
+    "” (Io. ep. tr. 7,8)?", "” (Io. ep. tr. 7,8)...",
+    "” de qualquer jeito.", "” (mas somente se houver caridade).",
+    " (Io. ep. tr. 7,8).", "” (Io. ep. tr. 7,8) não consta da fonte.",
+])
+def test_bibliographic_hint_does_not_cut_qualifiers_or_open_quotes(case, after):
+    text = '59 Expressão semelhante à conhecida “Ama e faze o que quiseres' + after
+    hits = case.source(examples.AUGUSTINE, text, page=68)
+    result = case.verify(examples.AUGUSTINE, "Ama e faze o que quiseres com o dinheiro dos outros", hits)
+    assert result.status_code == "NAO_ENCONTRADA"
+    assert "dinheiro" not in result.explanation
+
+
 def test_an_unrelated_query_cannot_inherit_a_known_maxim(case):
     quote = "Ama e faz o que quiseres com o dinheiro dos outros"
     hits = case.source(examples.AUGUSTINE, "Ama com todo teu coração.")

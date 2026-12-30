@@ -608,6 +608,20 @@ def _maxim_variants(query: str, attributed_to: str) -> tuple[str, ...]:
     return ()
 
 
+_NOTE_LOCATOR = r"\d{1,4}\s*[,.:]\s*\d{1,4}"
+_NOTE_REFERENCE = re.compile(
+    rf"\s*(?:\((?:[A-Za-zÀ-ÿ]{{1,10}}\.\s*){{2,6}}{_NOTE_LOCATOR}\)"
+    rf"|de\s+In\s+(?:[^\W\d_]{{2,32}}\s+){{1,6}}{_NOTE_LOCATOR})\.(?=\s|$)"
+)
+
+
+def _ends_before_note_reference(before: str, after: str) -> bool:
+    """A complete quotation may be followed by a title and a numbered reference."""
+    closing = {"“": "”", "«": "»", '"': '"'}.get(before.rstrip()[-1:])
+    tail = after.lstrip()
+    return bool(closing and tail.startswith(closing) and _NOTE_REFERENCE.match(tail, 1))
+
+
 def _maxim_span(query: str, attributed_to: str, text: str) -> tuple[int, int] | None:
     for variant in _maxim_variants(query, attributed_to):
         if span := exact_span(variant, text, accept=supported_context):
@@ -1239,7 +1253,9 @@ class VerificationService:
         after = parallel.context_after or ""
         boundary = re.match(r'^[\s”"»]*(?:$|[.!;](?![.?]))', after)
         coordinated = modal and re.match(r"^ou aquilo em que não se \w+[.;!]", after, re.I)
-        if not boundary and not coordinated:
+        cited_note = (not modal and ref.is_primary_source is False
+                      and _ends_before_note_reference(parallel.context_before or "", after))
+        if not boundary and not coordinated and not cited_note:
             return result
         lead = (parallel.context_before or "") + " "
         if not supported_context(lead + excerpt, (len(lead), len(lead) + len(excerpt))):
