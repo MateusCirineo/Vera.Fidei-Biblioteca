@@ -53,6 +53,28 @@ def test_adjacent_pages_can_still_form_a_continuous_passage(case):
     assert result.reference.wording_match == "literal"
 
 
+def test_a_whole_statement_in_a_disconnected_neighbor_can_stand_on_its_own(case):
+    hits = case.source(WRITER, CLAIM + ".", "Matéria distinta e sem relação.", page=27)
+    with case.session.begin() as db:
+        db.get(vf.Chunk, hits[1].chunk_id).pdf_page = 29
+    result = case.verify(WRITER, CLAIM, hits[1:])
+    assert result.status_code == "CONFIRMADA_EXATA"
+    assert result.reference.pdf_page == 27 and result.matched_excerpt == CLAIM
+    assert "Matéria distinta" not in (result.context_after or "")
+
+
+def test_detached_passage_keeps_its_own_negation_and_byline(case):
+    hits = case.source(WRITER, "É falso dizer que", CLAIM.lower() + ".", "Outra página.", page=25)
+    with case.session.begin() as db:
+        db.get(vf.Chunk, hits[2].chunk_id).pdf_page = 29
+        for hit in hits[:2]:
+            db.get(vf.Chunk, hit.chunk_id).chunk_author = examples.CYPRIAN
+    result = case.verify(WRITER, CLAIM, hits[2:])
+    assert result.status_code == "TEXTO_DIVERGENTE" and result.author != WRITER
+    assert result.matched_excerpt.startswith("É falso dizer que")
+    assert result.reference.pdf_page == 25
+
+
 @pytest.mark.parametrize("lead", ["Não é verdade que ", "É falso dizer que ", "É incorreto afirmar que "])
 def test_express_denial_cannot_be_quoted_as_an_assertion(case, lead):
     hits = case.source(WRITER, lead + CLAIM.lower() + ".")
@@ -125,6 +147,41 @@ def test_quotation_marks_alone_do_not_make_a_source_editorial(case):
     result = case.verify(examples.THOMAS, "A graça destrói a natureza", hits)
     assert result.status_code == "TEXTO_DIVERGENTE"
     assert result.reference.is_primary_source and result.author
+
+
+@pytest.mark.parametrize("omitted", [False, True])
+def test_misplaced_section_number_in_an_old_index_requires_the_pdf(case, tmp_path, omitted):
+    from pathlib import Path
+    from test_citation_pages import make_pdf
+
+    # Text extracted by reading order put the following section number one line too early.
+    sentence = "O Pai não tem nome imposto, pois todo aquele que tem nome supõe outro."
+    pdf = Path(make_pdf(tmp_path / "number.pdf", [sentence + " 2Pai e Senhor."]))
+    indexed = sentence.replace("que tem", "que 2 tem")
+    hits = case.source(WRITER, indexed, pdf=pdf)
+    with case.session.begin() as db:
+        row = db.get(vf.Chunk, hits[0].chunk_id)
+        row.source_fidelity = "verified"
+        row.extraction_method = "legacy_audited"
+    quote = sentence.replace("não tem", "tem") if omitted else sentence
+    result = case.verify(WRITER, quote, hits)
+    assert result.status_code == ("TEXTO_DIVERGENTE" if omitted else "CONFIRMADA_EXATA")
+    assert result.reference.text_basis == "pdf_text"
+    assert "não tem nome" in result.matched_excerpt and "que 2 tem" not in result.matched_excerpt
+    if omitted:
+        assert "negação" in result.explanation and "quantidade" not in result.explanation
+
+
+def test_an_actual_quantity_in_a_legacy_index_is_never_deleted(case):
+    quote = "No conselho havia muitas pessoas presentes"
+    hits = case.source(WRITER, "No conselho havia 12 pessoas presentes.")
+    with case.session.begin() as db:
+        row = db.get(vf.Chunk, hits[0].chunk_id)
+        row.source_fidelity = "verified"
+        row.extraction_method = "legacy_audited"
+    result = case.verify(WRITER, quote.replace("muitas", "13"), hits)
+    assert result.status_code == "TEXTO_DIVERGENTE"
+    assert "12" in result.matched_excerpt and "quantidade" in result.explanation.lower()
 
 
 def test_normalized_match_preserves_the_edition_and_discloses_the_difference(case):

@@ -758,7 +758,8 @@ def _same_attribution(left: Chunk, right: Chunk) -> bool:
     return bool(_EDITORIAL_HEADING.match(sections[0])) == bool(_EDITORIAL_HEADING.match(sections[1]))
 
 
-def _chunk_window_text(db, chunk: Chunk, before: int = 1, after: int = 2, *, owners=None) -> str:
+def _chunk_window_text(db, chunk: Chunk, before: int = 1, after: int = 2, *,
+                       owners=None, detached=None) -> str:
     index = Chunk.sequence_index if chunk.sequence_index is not None else Chunk.id
     current = chunk.sequence_index if chunk.sequence_index is not None else chunk.id
     same_file = db.query(Chunk).filter(
@@ -773,6 +774,11 @@ def _chunk_window_text(db, chunk: Chunk, before: int = 1, after: int = 2, *, own
         for i, item in enumerate(neighbors):
             left, right = (item, last) if neighbors is previous else (last, item)
             if _requires_transcription(item) or not _adjacent(left, right):
+                if detached is not None:
+                    for other in neighbors[i:]:
+                        if _requires_transcription(other):
+                            break
+                        detached.append(other)
                 del neighbors[i:]
                 break
             last = item
@@ -1161,8 +1167,18 @@ class VerificationService:
                 return None
             text, match = checked
         else:
-            text = _chunk_window_text(db, chunk, before=4, after=5, owners=owners)
+            detached = []
+            text = _chunk_window_text(db, chunk, before=4, after=5, owners=owners, detached=detached)
             match = compare(query, text)
+            # An edition can skip an illustration or a blank page. A whole
+            # quotation beyond that gap may nominate a separate window, never
+            # supply part of this one. Restore its own speaker and negations.
+            if not match.exact_span and not match.conflict:
+                other = next((row for row in detached if exact_span(query, row.text or "")), None)
+                if other is not None:
+                    chunk, owners = other, []
+                    text = _chunk_window_text(db, chunk, before=4, after=5, owners=owners)
+                    match = compare(query, text)
         span = match.exact_span
         if not span and not reviewed:
             if span := numeric_span(query, text):
@@ -1225,7 +1241,10 @@ class VerificationService:
         elif known:
             accept = {"inversion": assertion_context, "number": numeric_context}.get(known, supported_context)
         located = None
-        if not reviewed and chunk.source_fidelity != "verified":
+        # Legacy reading order can place a superscript in the preceding line.
+        # Recheck the PDF instead of silently removing an apparent quantity.
+        recheck_number = conflict == "number" and chunk.extraction_method == "legacy_audited"
+        if not reviewed and (chunk.source_fidelity != "verified" or recheck_number):
             located = _locate(source_file, excerpt if known else query, excerpt, page, allow_scan=scan, accept=accept)
             if located and _includes_scan(db, chunk, located.page):
                 located = None
