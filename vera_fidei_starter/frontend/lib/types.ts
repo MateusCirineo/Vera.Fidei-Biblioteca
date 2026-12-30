@@ -232,7 +232,7 @@ export interface AcervoSearchResult {
   source_fidelity_label: string
   source_warning: string | null
   matched_query: string | null
-  match_type?: 'literal' | 'semantic'
+  match_type?: 'literal' | 'semantic' | 'related'
   content_role: string | null
 }
 

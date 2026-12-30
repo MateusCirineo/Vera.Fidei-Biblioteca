@@ -12,6 +12,72 @@ const verified = {
   ...locator, chunk_id: 2, text: 'não lhe tirou as esperanças',
   source_fidelity: 'verified_transcription',
 }
+const note = {
+  ...locator, chunk_id: 3, match_type: 'related', content_role: 'notes', source_fidelity: 'source_text',
+  book_id: 2026, book_file_id: 3990, pdf_page: 68, work_title: 'Explicação das Cartas',
+}
+
+test('uma página relacionada identifica a obra sem atribuir ou exibir a redação de uma nota', () => {
+  const cached = { ...note, text: 'nota bruta', translation_text: 'nota bruta', chunk_author: 'nota bruta',
+    matched_query: 'nota bruta', source_warning: 'nota bruta', chapter_or_section: 'nota bruta' }
+  for (const row of [note, cached]) {
+    const { readable, related, locators, workCount, summary } = groupAcervoResults([row])
+    assert.deepEqual(readable, [])
+    assert.deepEqual(locators, [])
+    assert.deepEqual(related, [row])
+    assert.equal(summary, '1 página relacionada')
+    assert.equal(workCount, 1)
+    assert.deepEqual(ocrPageInfo(row, 'Ama e faze'), {
+      title: 'Explicação das Cartas', author: null, page: 68,
+      pdfHref: '/viewer/pdf?file=%2Fapi%2Fpdfs%2F3990&page=68&locate=Ama+e+faze',
+      bookHref: '/biblioteca/2026',
+    })
+  }
+})
+
+test('o leitor recebe apenas a consulta digitada, limitada e codificada como locate', () => {
+  const query = 'não lhe tirou as esperanças &quote=mistura# ' + 'a'.repeat(350)
+  for (const hit of [locator, note]) {
+    const page = ocrPageInfo({ ...hit, matched_query: 'OCR bruto', text: 'OCR bruto' }, query)
+    const params = new URL(page.pdfHref, 'https://example.test').searchParams
+    assert.equal(params.get('locate'), query.slice(0, 300))
+    assert.deepEqual([...params.keys()], ['file', 'page', 'locate'])
+    assert.doesNotMatch(ocrPageInfo(hit, '  ').pdfHref, /locate=/)
+  }
+})
+
+test('as pistas de leitura exigem obra, arquivo, página e fidelidade conhecidos', () => {
+  for (const key of ['book_id', 'book_file_id', 'pdf_page']) {
+    for (const value of [null, undefined, 0, -1, 1.2, NaN, Number.MAX_SAFE_INTEGER + 1, '68&quote=falso']) {
+      assert.deepEqual(groupAcervoResults([{ ...note, [key]: value }]).related, [])
+    }
+  }
+  assert.deepEqual(groupAcervoResults([{ ...note, source_fidelity: 'unknown' }]).related, [])
+  const raw = { ...note, source_fidelity: 'unverified_ocr', text: 'OCR bruto' }
+  const grouped = groupAcervoResults([raw])
+  assert.deepEqual(grouped.related, [])
+  assert.deepEqual(grouped.locators, [raw])
+})
+
+test('a ordem dos cursores preserva a prioridade de trecho, página relacionada e OCR por edição', () => {
+  const ocr = { ...note, chunk_id: 9, source_fidelity: 'unverified_ocr' }
+  const reviewed = { ...note, chunk_id: 10, pdf_page: 69, source_fidelity: 'verified_transcription' }
+  const quote = { ...note, chunk_id: 11, match_type: 'literal', text: 'Redação conferida.' }
+  const altFile = { ...ocr, chunk_id: 12, book_file_id: 4006 }
+  const rows = [ocr, note, { ...note, chunk_id: 15 }, reviewed, altFile]
+  for (const sequence of [rows, [...rows].reverse()]) {
+    const pages = groupAcervoResults(sequence)
+    assert.equal(pages.summary, '2 páginas relacionadas · 1 página localizada por OCR')
+    assert.deepEqual(pages.locators, [altFile])
+    assert.equal(pages.workCount, 1)
+    for (const all of [[...sequence, quote], [quote, ...sequence]]) {
+      const result = groupAcervoResults(all)
+      assert.deepEqual(result.readable, [quote])
+      assert.deepEqual(result.related, [reviewed])
+      assert.deepEqual(result.locators, [altFile])
+    }
+  }
+})
 
 test('uma página de OCR sem texto legível ainda tem acesso direto ao PDF', () => {
   const { readable, locators, summary } = groupAcervoResults([locator])
@@ -88,4 +154,12 @@ test('a tela oferece localizadores de OCR e mantém cursores mesmo sem texto leg
   assert.match(view, /locators\.map\(/)
   assert.match(view, /res\.results\.length === 0 && !res\.next_cursor/)
   assert.match(view, /acervoResults\.length > 0 \|\| contentNextCursor/)
+})
+
+test('a biblioteca separa pistas da citação e encaminha a última pesquisa ao leitor', () => {
+  const view = readFileSync(new URL('../components/biblioteca/LibraryView.tsx', import.meta.url), 'utf8')
+  assert.match(view, /Página relacionada/)
+  assert.match(view, /Pista de leitura/)
+  assert.match(view, /related\.map\(hit => <PageLink .*?query=\{lastAcervoQuery\}/)
+  assert.match(view, /locators\.map\(hit => <PageLink .*?query=\{lastAcervoQuery\}/)
 })

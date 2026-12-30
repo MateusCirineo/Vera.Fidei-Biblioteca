@@ -274,6 +274,7 @@ class AcervoSearchHit:
     book_id: int | None = None
     book_file_id: int | None = None
     match_type: str = "literal"
+    is_quotable: bool | None = None
 
 
 @dataclass
@@ -626,6 +627,9 @@ class TextSearchClient:
             filter_clauses.append({"terms": {"collection": list(_PATRISTIC_PORTUGUESE_COLLECTIONS)}})
         if source_fidelities:
             filter_clauses.append({"terms": {"source_fidelity": source_fidelities}})
+        # The exact library search can show a note as a page locator only.
+        allow_related = literal_candidates_only and include_page_counts and len(original_tokens) >= 4
+        if source_fidelities and not allow_related:
             filter_clauses.append({
                 "bool": {
                     "should": [
@@ -715,6 +719,7 @@ class TextSearchClient:
                 translation_text=src.get("translation_text"),
                 book_id=src.get("book_id"),
                 book_file_id=src.get("book_file_id"),
+                is_quotable=src.get("is_quotable"),
             ))
         return hits
 

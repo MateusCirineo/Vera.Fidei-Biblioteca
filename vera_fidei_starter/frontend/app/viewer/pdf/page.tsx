@@ -1,8 +1,9 @@
 'use client'
 
-import { Suspense, type FormEvent, useEffect, useRef, useState, useMemo, useCallback } from 'react'
+import { Suspense, type FormEvent, useEffect, useEffectEvent, useRef, useState, useMemo, useCallback } from 'react'
 import { useSearchParams, useRouter } from 'next/navigation'
 import { getUser } from '@/lib/auth'
+import { locateNearbyPage, pageLocatorQuery } from '@/lib/pdfLocator'
 import {
   extractBookFileId,
   syncReadingProgressWithFallback,
@@ -335,6 +336,7 @@ function PdfViewerInner() {
   const fileUrl = searchParams.get('file') || ''
   const quote = searchParams.get('quote') || ''
   const fallbackQuote = searchParams.get('fallbackQuote') || ''
+  const locate = pageLocatorQuery(searchParams)
   const initialPage = useMemo(() => Math.max(1, Number(searchParams.get('page') || '1')), [searchParams])
   const trackingEnabled = searchParams.get('reading') === '1'
   const bookId = useMemo(() => {
@@ -349,6 +351,7 @@ function PdfViewerInner() {
   const [pdfDoc, setPdfDoc] = useState<any>(null)
   const [numPages, setNumPages] = useState(0)
   const [currentPage, setCurrentPage] = useState(initialPage)
+  const [locatedPage, setLocatedPage] = useState<number | null>(null)
   const [scale, setScale] = useState(1.5)
   const [fitScale, setFitScale] = useState(1.5)
   const [placeholderH, setPlaceholderH] = useState(800)
@@ -651,9 +654,42 @@ function PdfViewerInner() {
 
   // Scroll para a página inicial após o PDF carregar
   useEffect(() => {
-    if (!pdfDoc || numPages <= 0) return
-    requestAnimationFrame(() => goToPage(initialPage))
-  }, [pdfDoc, numPages, initialPage, goToPage])
+    if (!pdfDoc || numPages <= 0 || locate) return
+    const frame = requestAnimationFrame(() => goToPage(initialPage))
+    return () => cancelAnimationFrame(frame)
+  }, [pdfDoc, numPages, initialPage, goToPage, locate])
+
+  // A mudança de zoom não deve reiniciar a localização nem desfazer a navegação.
+  const goToHint = useEffectEvent((page: number) => goToPage(page))
+  useEffect(() => {
+    if (!locate || !pdfDoc || numPages <= 0) return
+    const controller = new AbortController()
+    const { signal } = controller
+    const cancel = () => controller.abort()
+    for (const type of ['pointerdown', 'wheel', 'keydown', 'touchstart', 'click']) {
+      window.addEventListener(type, cancel, { signal, capture: true, passive: true })
+    }
+    let timeout: number | undefined
+    const frame = requestAnimationFrame(async () => {
+      setLocatedPage(null)
+      if (signal.aborted) return
+      goToHint(initialPage)
+      timeout = window.setTimeout(cancel, 6000)
+      const page = await locateNearbyPage(pdfDoc, initialPage, locate, signal)
+      if (signal.aborted) return
+      clearTimeout(timeout)
+      cancel()
+      if (page !== null) {
+        setLocatedPage(page)
+        if (page !== initialPage) goToHint(page)
+      }
+    })
+    return () => {
+      cancelAnimationFrame(frame)
+      clearTimeout(timeout)
+      cancel()
+    }
+  }, [pdfDoc, numPages, initialPage, locate])
 
   // Reading progress is deliberately opt-in. Citation/search links do not carry
   // reading=1, so opening an exact source page never overwrites a later bookmark.
@@ -962,6 +998,14 @@ function PdfViewerInner() {
             </div>
           )}
         </div>
+      )}
+
+      {locate && pdfDoc && !searchMessage && !activeSearch && (
+        <p role="status" className="shrink-0 border-b border-amber-900/40 bg-amber-950/40 px-3 py-2 text-xs text-amber-200">
+          {locatedPage === null
+            ? `O índice sugere a página ${initialPage}. Confira também as páginas vizinhas.`
+            : `Trecho localizado na camada de texto da página ${locatedPage}. Confira a redação e a autoria no PDF.`}
+        </p>
       )}
 
       {/* ── Banner de citação ── */}

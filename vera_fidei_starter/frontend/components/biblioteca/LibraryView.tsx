@@ -30,8 +30,8 @@ import type {
 
 const CONTENT_SEARCH_PAGE_SIZE = 36
 
-function OcrPageLink({ hit }: { hit: AcervoSearchResult }) {
-  const { title, author, page, pdfHref, bookHref } = ocrPageInfo(hit)
+function PageLink({ hit, query }: { hit: AcervoSearchResult; query?: string }) {
+  const { title, author, page, pdfHref, bookHref } = ocrPageInfo(hit, query)
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs">
       <div className="min-w-0 text-texto-secundario">
@@ -69,7 +69,8 @@ const CONTENT_ROLE_LABELS: Record<string, { label: string; cls: string }> = {
 }
 
 function SearchResultCard({ hit, query }: { hit: AcervoSearchResult; query: string }) {
-  if (hit.source_fidelity === 'unverified_ocr') return <OcrPageLink hit={hit} />
+  if (hit.source_fidelity === 'unverified_ocr') return <PageLink hit={hit} />
+  if (hit.match_type === 'related') return null
   const translatedPassage = hit.translation_text?.trim() ?? ''
   const originalPassage = hit.text?.trim() ?? ''
   const text = originalPassage || translatedPassage
@@ -926,7 +927,7 @@ export default function LibraryView({
   const patristicCount = Object.values(library.patristica).reduce((sum, items) => sum + items.length, 0)
   const saintWorksCount = countAuthorBooks(library.obras_santos)
   const documentCount = countDocumentos(library.documentos)
-  const { readable, locators, workCount, summary } = groupAcervoResults(acervoResults)
+  const { readable, related, locators, workCount, summary } = groupAcervoResults(acervoResults)
   const sectionCount: Record<Section, number> = {
     patristica: patristicCount,
     autores: catalog.filter(entry => entry.book_count > 0).length,
@@ -1136,8 +1137,8 @@ export default function LibraryView({
                 : acervoMode === 'multilingue'
                   ? 'Expansão automática entre latim, grego, português e outros idiomas. Eucaristia → eucharistia → εὐχαριστία.'
                   : acervoCollection === 'patristica'
-                    ? 'Busca nos escritos dos Padres da Igreja e na Patrologia, em qualquer idioma. Somente citações do corpo das obras com texto fiel à edição.'
-                    : 'Pesquise qualquer palavra ou frase em todo o acervo. Somente citações com redação fiel à edição; índices, sumários e OCR não conferido são excluídos.'}
+                    ? 'Busca nos escritos dos Padres da Igreja e na Patrologia, em qualquer idioma. Páginas relacionadas e indicações de OCR aparecem separadas dos trechos citáveis.'
+                    : 'Pesquise uma palavra ou frase em todo o acervo. Notas e outras páginas relacionadas aparecem separadas dos trechos citáveis.'}
             </p>
             <form
               className="flex gap-2"
@@ -1214,6 +1215,20 @@ export default function LibraryView({
               {readable.map(hit => (
                 <SearchResultCard key={hit.chunk_id} hit={hit} query={lastAcervoQuery} />
               ))}
+              {related.length > 0 && (
+                <section className="rounded-lg border border-fundo-borda bg-fundo-card p-4">
+                  <h3 className="text-sm font-medium text-dourado">
+                    {related.length === 1 ? 'Página relacionada' : 'Páginas relacionadas'}
+                  </h3>
+                  <p className="my-2 text-xs text-texto-secundario">
+                    Pista de leitura. A expressão pode aparecer em uma nota ou em outro material editorial.
+                    Confira a página antes de atribuir a frase ao autor da obra.
+                  </p>
+                  <div className="divide-y divide-fundo-borda">
+                    {related.map(hit => <PageLink key={hit.chunk_id} hit={hit} query={lastAcervoQuery} />)}
+                  </div>
+                </section>
+              )}
               {locators.length > 0 && (
                 <details open={readable.length === 0} className="rounded-lg border border-fundo-borda bg-fundo-card p-4">
                   <summary className="cursor-pointer text-sm font-medium text-dourado">
@@ -1223,7 +1238,7 @@ export default function LibraryView({
                     O OCR indica possíveis ocorrências. Confira a redação no original antes de citar.
                   </p>
                   <div className="divide-y divide-fundo-borda">
-                    {locators.map(hit => <OcrPageLink key={hit.chunk_id} hit={hit} />)}
+                    {locators.map(hit => <PageLink key={hit.chunk_id} hit={hit} query={lastAcervoQuery} />)}
                   </div>
                 </details>
               )}

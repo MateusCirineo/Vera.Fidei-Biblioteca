@@ -28,6 +28,7 @@ from search.text_search import (
     theological_literal_variants,
 )
 from services.catena_service import BibleReferenceError, parse_bible_reference, search_catena
+from services.citation_integrity import normalize, normalize_with_offsets, numbered_note_lead
 from services.ccc_commentary_service import (
     CccArticleQuery,
     CccCommentaryService,
@@ -193,11 +194,17 @@ def _query_centered_excerpt(text: str | None, query: str, limit: int) -> str:
         for token in re.findall(r"[\wÀ-ÿ]{3,}", query or "", re.UNICODE)
         if token.casefold() not in {"para", "como", "sobre", "este", "esta", "uma", "dos", "das"}
     ]
-    folded = _norm(clean)
-    positions = [folded.find(_norm(term)) for term in terms]
-    positions = [position for position in positions if position >= 0]
-    center = min(positions) if positions else 0
-    start = max(0, center - limit // 3)
+    # A common word earlier on the page must not crop out the complete phrase.
+    needle, _ = normalize_with_offsets(query or "", keep_numbers=True)
+    folded, offsets = normalize_with_offsets(clean, keep_numbers=True)
+    phrase = re.search(rf"(?<!\w){re.escape(needle)}(?!\w)", folded) if needle else None
+    if phrase:
+        left, right = offsets[phrase.start()], offsets[phrase.end() - 1] + 1
+        start = max(0, left - limit // 3, right - limit)
+    else:
+        positions = [folded.find(_norm(term)) for term in terms]
+        center = min((offsets[i] for i in positions if i >= 0 and i < len(offsets)), default=0)
+        start = max(0, center - limit // 3)
     end = min(len(clean), start + limit)
     start = max(0, end - limit)
     prefix = "… " if start else ""
@@ -216,9 +223,11 @@ def _enrich_with_db(
     if not hits:
         return []
     chunk_ids = [h.chunk_id for h in hits]
+    related_ids = [h.chunk_id for h in hits if getattr(h, "match_type", None) == "related"]
     with SessionLocal() as db:
+        related_text = dict(db.query(Chunk.id, Chunk.text).filter(Chunk.id.in_(related_ids)).all()) if related_ids else {}
         rows = (
-            db.query(Chunk.id, Chunk.book_id, Chunk.book_file_id, Chunk.chunk_author,
+            db.query(Chunk.id, Chunk.book_id, Chunk.book_file_id, Chunk.chunk_author, Chunk.pdf_page,
                      Chunk.extraction_method, Chunk.source_fidelity, Chunk.fidelity_score,
                      Book.library_section, Book.patristic_tradition,
                      BookFile.translator, BookFile.editor)
@@ -242,6 +251,7 @@ def _enrich_with_db(
         r.id: {
             "book_id": r.book_id,
             "book_file_id": r.book_file_id,
+            "pdf_page": getattr(r, "pdf_page", None),
             "chunk_author": r.chunk_author,
             "library_section": r.library_section,
             "patristic_tradition": r.patristic_tradition,
@@ -253,9 +263,9 @@ def _enrich_with_db(
         }
         for r in rows
     }
-    verified_by_source: dict[tuple[int, int], list[VerifiedPassageCandidate]] = {}
+    verified_by_source: dict[tuple[int, int | None, int], list[VerifiedPassageCandidate]] = {}
     for passage in verified_rows:
-        verified_by_source.setdefault((passage.book_id, passage.pdf_page), []).append(
+        verified_by_source.setdefault((passage.book_id, passage.book_file_id, passage.pdf_page), []).append(
             VerifiedPassageCandidate(
                 text=passage.text,
                 language=passage.language,
@@ -270,10 +280,23 @@ def _enrich_with_db(
         verified = _select_verified_passage_for_query(
             raw_text,
             query,
-            verified_by_source.get((m.get("book_id"), hit.pdf_page), ()),
+            verified_by_source.get((m.get("book_id"), m.get("book_file_id"), hit.pdf_page), ()),
         )
         stored_fidelity = m.get("source_fidelity") or "unverified"
-        if verified is not None:
+        related = getattr(hit, "match_type", None) == "related"
+        if related:
+            # Never link a stale index hit to another file during an import.
+            if (stored_fidelity not in PUBLIC_SOURCE_FIDELITIES
+                    or not m.get("book_file_id") or not hit.pdf_page or hit.pdf_page < 1
+                    or hit.pdf_page != m.get("pdf_page") or hit.book_id != m.get("book_id")
+                    or hit.book_file_id not in (None, m["book_file_id"])
+                    or not _literal_query_supported(related_text.get(hit.chunk_id), query)):
+                continue
+            public_text = ""
+            fidelity = "source_text" if stored_fidelity == "source_text" else "verified_transcription"
+            fidelity_label = "Página relacionada"
+            source_warning = "Confira a página no PDF. A ocorrência não confirma a autoria da frase."
+        elif verified is not None:
             # A full-page visual review is authoritative, but returning all
             # columns/footnotes makes one card dominate mobile screens. Keep
             # the wording untouched and select only a query-centred window.
@@ -318,6 +341,7 @@ def _enrich_with_db(
         # Pure Python computation — no additional DB round-trip.
         _role_assessment = assess_content(
             raw_text,
+            section=hit.chapter_or_section,
             author=hit.author or m.get("chunk_author") or None,
             work_title=hit.work_title or None,
             pdf_page=hit.pdf_page,
@@ -325,13 +349,13 @@ def _enrich_with_db(
         results.append(AcervoResult(
             chunk_id=hit.chunk_id,
             text=public_text,
-            author=hit.author or None,
-            chunk_author=m.get("chunk_author") or None,
+            author=None if related else hit.author or None,
+            chunk_author=None if related else m.get("chunk_author") or None,
             translator=m.get("translator") or None,
             editor=m.get("editor") or None,
             work_title=hit.work_title or None,
             pdf_page=hit.pdf_page,
-            chapter_or_section=(hit.chapter_or_section or None) if fidelity != "unverified_ocr" else None,
+            chapter_or_section=(hit.chapter_or_section or None) if fidelity != "unverified_ocr" and not related else None,
             collection=hit.collection or None,
             volume=hit.volume,
             edition_label=hit.edition_label or None,
@@ -396,11 +420,15 @@ def _filter_quotable_hits_preserving_verified(
     visually_verified_ids = _hit_ids_supported_by_verified_passage(hits, query)
     remaining = [hit for hit in hits if hit.chunk_id not in visually_verified_ids]
     source_occurrences_by_id: dict[int, object] = {}
+    related_by_id = {}
+    restricted = set()
     if include_source_occurrences:
         public_source_ids = _public_source_chunk_ids(remaining)
         for hit in remaining:
             chunk_id = int(hit.chunk_id)
             source_text = getattr(hit, "text", "") or ""
+            if getattr(hit, "is_quotable", None) is False:
+                restricted.add(chunk_id)
             if chunk_id not in public_source_ids or not _literal_query_supported(source_text, query):
                 continue
             matching_query = _matching_query_variant(source_text, query) or query
@@ -428,6 +456,21 @@ def _filter_quotable_hits_preserving_verified(
                 "appendix",
                 "ocr_noise",
             }:
+                restricted.add(chunk_id)
+                continue
+            # Legacy index documents can lack the file ID. Resolve it only
+            # after checking the current SQL chunk, book, page and wording.
+            phrase = normalize(matching_query, keep_numbers=True)
+            source = normalize(centered_source, keep_numbers=True)
+            start = source.find(phrase) if phrase else -1
+            if (chunk_id in restricted or assessment.role in {"notes", "introduction"}
+                    or (start > 0 and numbered_note_lead(source[:start]))):
+                restricted.add(chunk_id)
+                if (len(query.split()) >= 4 and hit.pdf_page and hit.pdf_page > 0
+                        and hit.book_id):
+                    related_by_id[chunk_id] = replace(
+                        hit, match_type="related", text=centered_source, translation_text=None,
+                    )
                 continue
             source_occurrences_by_id[chunk_id] = replace(
                 hit,
@@ -439,7 +482,7 @@ def _filter_quotable_hits_preserving_verified(
     # pass would discard it for not containing the Portuguese ``Eucaristia``.
     quality_candidates = [
         hit for hit in remaining
-        if int(hit.chunk_id) not in source_occurrences_by_id
+        if int(hit.chunk_id) not in source_occurrences_by_id and int(hit.chunk_id) not in restricted
     ]
     filtered_by_id: dict[int, object] = {}
     for literal_query in _query_literal_variants(query):
@@ -499,7 +542,7 @@ def _filter_quotable_hits_preserving_verified(
         else set()
     )
     readable = []
-    locators = []
+    locators = list(related_by_id.values())
     for hit in hits:
         chunk_id = int(hit.chunk_id)
         if chunk_id in visually_verified_ids:
@@ -809,18 +852,7 @@ def _merge_literal_and_semantic_hits(literal: list, semantic: list) -> list:
 
 def _literal_query_supported(text: str | None, query: str | None) -> bool:
     """Require exact wording or a curated whole-query language equivalent."""
-    literal_text = _literal_search_key(text)
-    variants = _query_literal_variants(query)
-    if not literal_text or not variants:
-        return False
-    for variant in variants:
-        literal_query = _literal_search_key(variant)
-        if " " in literal_query:
-            if literal_query in literal_text:
-                return True
-        elif re.search(rf"(?<!\w){re.escape(literal_query)}(?!\w)", literal_text) is not None:
-            return True
-    return False
+    return _matching_query_variant(text, query) is not None
 
 
 def _matching_query_variant(text: str | None, query: str | None) -> str | None:
@@ -828,10 +860,7 @@ def _matching_query_variant(text: str | None, query: str | None) -> str | None:
     literal_text = _literal_search_key(text)
     for variant in _query_literal_variants(query):
         literal_variant = _literal_search_key(variant)
-        if " " in literal_variant:
-            if literal_variant in literal_text:
-                return variant
-        elif re.search(rf"(?<!\w){re.escape(literal_variant)}(?!\w)", literal_text):
+        if literal_variant and re.search(rf"(?<!\w){re.escape(literal_variant)}(?!\w)", literal_text):
             return variant
     return None
 
@@ -968,7 +997,7 @@ def _hit_ids_supported_by_verified_passage(hits: list, query: str) -> set[int]:
     hit_by_id = {int(hit.chunk_id): hit for hit in hits}
     with SessionLocal() as db:
         rows = (
-            db.query(Chunk.id, Chunk.book_id, Chunk.pdf_page)
+            db.query(Chunk.id, Chunk.book_id, Chunk.book_file_id, Chunk.pdf_page)
             .filter(Chunk.id.in_(hit_by_id))
             .all()
         )
@@ -983,9 +1012,9 @@ def _hit_ids_supported_by_verified_passage(hits: list, query: str) -> set[int]:
             .all()
             if book_ids and pages else []
         )
-    passages_by_source: dict[tuple[int, int], list[VerifiedPassageCandidate]] = {}
+    passages_by_source: dict[tuple[int, int | None, int], list[VerifiedPassageCandidate]] = {}
     for passage in passages:
-        passages_by_source.setdefault((passage.book_id, passage.pdf_page), []).append(
+        passages_by_source.setdefault((passage.book_id, passage.book_file_id, passage.pdf_page), []).append(
             VerifiedPassageCandidate(
                 text=passage.text,
                 language=passage.language,
@@ -1002,7 +1031,7 @@ def _hit_ids_supported_by_verified_passage(hits: list, query: str) -> set[int]:
         if _select_verified_passage_for_query(
             getattr(hit, "text", ""),
             query,
-            passages_by_source.get((row.book_id, row.pdf_page), ()),
+            passages_by_source.get((row.book_id, row.book_file_id, row.pdf_page), ()),
         ) is not None:
             allowed.add(int(row.id))
     return allowed

@@ -10,7 +10,8 @@ from langdetect import detect, LangDetectException
 from sqlalchemy import or_
 
 from services.citation_integrity import (
-    Comparison, compare, content_terms, exact_span, imperative_contrast, quantity, normalize as _normalize_for_search,
+    Comparison, compare, content_terms, exact_span, imperative_contrast, numbered_note_lead, quantity,
+    normalize as _normalize_for_search,
     normalize_with_offsets as _normalize_for_search_with_offsets,
 )
 from services.citation_pages import locate_passage
@@ -277,7 +278,7 @@ def _provenance(book, chunk, text: str, start: int, toc: tuple[str, ...] = (), *
         editorial |= bool(re.search(r"^\s*notas\s*$", text[:start], re.I | re.M))
     lead = _normalize_for_search(text[max(0, start - 240):start], keep_numbers=True)
     # Numbered notes may be embedded in chapters. A verse number alone is not a note.
-    if re.search(r"\b\d{1,4} (?:cf |cfr |apud |expressao semelhante\b).{0,135}$", lead):
+    if numbered_note_lead(lead):
         editorial = True
     opinion = _reported_opinion(text, start)
     if not opinion:

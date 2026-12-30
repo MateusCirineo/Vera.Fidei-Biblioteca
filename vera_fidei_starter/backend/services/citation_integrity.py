@@ -348,6 +348,11 @@ def compare(query: str, source: str) -> Comparison:
     return best
 
 
+def numbered_note_lead(normalized_lead: str) -> bool:
+    """A note embedded in a chapter needs an editorial cue as well as a number."""
+    return bool(re.search(r"\b\d{1,4} (?:cf |cfr |apud |expressao semelhante\b).{0,135}$", normalized_lead))
+
+
 def exact_span(query: str, source: str, *, accept: SpanFilter | None = None) -> Span | None:
     normalized_query = normalize(query, keep_numbers=True)
     if not normalized_query or not source:
