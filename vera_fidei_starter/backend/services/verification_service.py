@@ -1726,6 +1726,10 @@ class VerificationService:
         elif hit.known == "number":
             explanation = "A quantidade é a mesma. A edição e a consulta usam grafias diferentes para o número."
             variant = "Para uma citação literal, conserve a grafia do número usada na edição."
+        elif result.code == "PARAFRASE_PLAUSIVEL":
+            explanation = ("A passagem tem redação semelhante. A coincidência de palavras, por si só, "
+                           "não comprova que a formulação preserve o sentido da fonte.")
+            variant = "Compare o sujeito, as condições e as negações no contexto antes de parafrasear."
         else:
             explanation = self.explainer.explain(
                 payload, result, hit.book.title, hit.author,

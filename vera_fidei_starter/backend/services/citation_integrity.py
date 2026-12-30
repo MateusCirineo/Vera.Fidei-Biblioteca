@@ -255,20 +255,33 @@ def imperative_contrast(query: list[str], source: list[str]) -> bool:
     return False
 
 
+def _repeated_negation(query: list[str], source: list[str], common: set[str]) -> bool:
+    # A set of polarities loses the position of a repeated verb. Align the
+    # complete wording first, then check each occurrence in its own context.
+    if _NEGATION.isdisjoint(query) and _NEGATION.isdisjoint(source):
+        return False
+    anchors = [word for word in query if word in common]
+    if len(anchors) == len(common):
+        return False
+    q = [i for i, word in enumerate(query) if word not in _NEGATION]
+    s = [i for i, word in enumerate(source) if word not in _NEGATION]
+    for start in range(len(s) - len(q) + 1):
+        if query[q[0]] != source[s[start]]:
+            continue
+        part = s[start:start + len(q)]
+        if all(query[i] == source[j] for i, j in zip(q, part)):
+            return any((_negator(query, i) is None) != (_negator(source, j) is None)
+                       for i, j in zip(q, part) if query[i] in common)
+    return False
+
+
 def _parallel_change(query: list[str], source: list[str], common: set[str]) -> str | None:
     """Compare locally aligned wording, never just two bags of similar words."""
     size = len(query)
     if size > 128 or len(common) < 3:
         return None
-    if imperative_contrast(query, source):
+    if imperative_contrast(query, source) or _repeated_negation(query, source, common):
         return "negation"
-    # A second affirmative use of the same verb can mask an added "não"
-    # in the per-word polarity sets. Align the entire remaining clause.
-    if query[0] == "nao" and query[1] in query[2:]:
-        clause = query[1:]
-        for start in range(len(source) - len(clause) + 1):
-            if source[start:start + len(clause)] == clause and _negator(source, start) is None:
-                return "negation"
     for start in range(len(source) - size + 1):
         if source[start] != query[0]:
             continue

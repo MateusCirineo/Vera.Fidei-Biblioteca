@@ -75,6 +75,39 @@ def test_real_sentence_after_earlier_denial_keeps_its_credit(case):
     assert case.verify(WRITER, CLAIM, case.source(WRITER, text)).status_code == "CONFIRMADA_EXATA"
 
 
+@pytest.mark.parametrize("negative,positive", [
+    ("O Pai do universo, sendo ingênito, não tem nome imposto, pois todo aquele que tem nome supõe outro",
+     "O Pai do universo, sendo ingênito, tem nome imposto, pois todo aquele que tem nome supõe outro"),
+    ("O mestre ama a verdade e não ama o erro", "O mestre ama a verdade e ama o erro"),
+    ("O mestre não ama o erro e ama a verdade", "O mestre ama o erro e não ama a verdade"),
+    ("Qui non amat fratrem amat tenebras", "Qui amat fratrem amat tenebras"),
+])
+def test_each_repeated_predicate_keeps_its_own_negation(negative, positive):
+    for query, reading in [(negative, positive), (positive, negative)]:
+        assert vf.compare(query, "Assim, " + reading + ".").conflict == "negation"
+        independent = vf.compare(query, reading + ". " + query + ".")
+        assert independent.exact_span and not independent.conflict
+
+
+def test_repetition_does_not_make_omitted_negation_a_paraphrase(case):
+    text = ("O Pai do universo, sendo ingênito, não tem nome imposto, pois todo aquele que tem nome "
+            "supõe outro mais antigo que o tenha imposto.")
+    author = "São Justino Mártir"
+    hit = case.source(author, "1" + text, page=67)
+    result = case.verify(author, text.replace("não tem", "tem"), hit)
+    assert result.status_code == "TEXTO_DIVERGENTE"
+    assert "não tem nome imposto" in result.matched_excerpt
+    assert "omite" in result.explanation and "negação" in result.explanation
+    assert result.reference.pdf_page == 67
+    assert case.verify(author, text, hit).status_code == "CONFIRMADA_EXATA"
+
+
+def test_negative_synonyms_and_unrelated_repetitions_do_not_establish_a_reversal():
+    query = "O mestre não ama o erro e ama a verdade"
+    assert not vf.compare(query, query.replace("não", "nunca")).conflict
+    assert not vf.compare(query, "O mestre não ama o erro e por isso ama a verdade.").conflict
+
+
 def test_normalized_match_preserves_the_edition_and_discloses_the_difference(case):
     plain = "A concordia entre os irmaos e uma virtude"
     result = case.verify(WRITER, plain, case.source(WRITER, CLAIM + "."))

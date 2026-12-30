@@ -744,7 +744,10 @@ class VerificationRegressions(TestCase):
     def test_variation_can_drop_an_adverb_but_not_a_negation(self):
         hits = self.source(CYPRIAN, CHURCH + ".")
         variant = CHURCH.replace("pode ter", "pode já ter")
-        self.assertEqual(self.verify(CYPRIAN, variant, hits).status_code, "PARAFRASE_PLAUSIVEL")
+        approximation = self.verify(CYPRIAN, variant, hits)
+        self.assertEqual(approximation.status_code, "PARAFRASE_PLAUSIVEL")
+        self.assertNotIn("Use como paráfrase", approximation.explanation)
+        self.assertIn("sentido", approximation.explanation)
         result = self.verify(CYPRIAN, variant.replace("Não pode", "Pode"), hits)
         self.assertEqual(result.status_code, "TEXTO_DIVERGENTE")
         self.assertIn("Não pode", result.matched_excerpt)
