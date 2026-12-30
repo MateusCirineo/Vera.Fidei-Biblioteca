@@ -22,13 +22,28 @@ Use --controls for the original 90 plus 18 context checks. After both runs,
 --controls --explanations lists the IDs whose explanations changed, without
 printing any free text. These digests append the explanation to the five
 comparison fields and case ID. Ordinary summary digests remain unchanged.
+
+--unaccented includes all 108 cases and their 85 distinct Portuguese accent
+controls, prefixed with U. Keep check_citations.py next to this file for the
+offline summary and include schemas/citation.py in the candidate tree.
+This mode uses only installed models and local or cached PDFs, with one CPU
+thread and --pause 0.25 between queries. Run each mode separately:
+    python -B /tmp/review/scripts/check_citations_61.py prod --unaccented > prod
+    python -B /tmp/review/scripts/check_citations_61.py teste --unaccented > teste
+    python -B /tmp/review/scripts/check_citations_61.py --unaccented --changes
 """
 import argparse
+import ast
 import hashlib
 import importlib
 import json
+import math
+import os
 from pathlib import Path
 import sys
+import time
+import unicodedata
+from unittest.mock import patch
 
 
 EXTRA_QUERIES = (
@@ -148,7 +163,78 @@ def additions(variants, extended=False, controls=False):
     return EXTRA_QUERIES + VARIANT_QUERIES if variants else EXTRA_QUERIES
 
 
-def run(mode, variants=False, extended=False, controls=False):
+def original_queries():
+    """Read the companion's 29 constant inputs without importing DB or ML dependencies."""
+    source = Path(__file__).with_name("check_citations.py").read_text(encoding="utf-8")
+    for node in ast.parse(source).body:
+        if isinstance(node, ast.Assign) and any(
+            isinstance(target, ast.Name) and target.id == "QUERIES" for target in node.targets
+        ):
+            return ast.literal_eval(node.value)
+    raise ValueError("Missing QUERIES in check_citations.py")
+
+
+def unaccented_queries(cases):
+    seen = {(author, quote) for _, author, quote, _ in cases}
+    extra = []
+    for key, author, quote, language in cases:
+        if key in {"G01", "G02", "G03", "G05", "G06", "G08"}:  # Latin and Greek originals
+            continue
+        plain = "".join(c for c in unicodedata.normalize("NFD", quote) if not unicodedata.combining(c))
+        if (author, plain) not in seen:
+            seen.add((author, plain))
+            extra.append(("U" + key, author, plain, language))
+    return tuple(extra)
+
+
+def limit_resources():
+    """Set process-local limits before importing the application's database and ML modules."""
+    os.environ.update(
+        OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1",
+        TOKENIZERS_PARALLELISM="false", VERA_EMBEDDING_DEVICE="cpu",
+        HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", LLM_ENABLED="false",
+        VERA_DISABLE_CHROMA_QUERY_FALLBACK="1",
+        PGOPTIONS=(os.environ.get("PGOPTIONS", "") +
+                   " -c default_transaction_read_only=on -c lock_timeout=500ms -c statement_timeout=20s").strip(),
+    )
+    if hasattr(os, "nice"):
+        os.nice(10)
+
+
+def cached_pdf(storage, stored_path):
+    # The verifier already tried the local file and mirror. Do not refresh,
+    # prune or populate the cache shared with imports and OCR on a miss.
+    if not stored_path.startswith(("gdrive://", "s3://", "r2://")):
+        return None
+    _, key = storage._parse_remote_path(stored_path)
+    if key:
+        path = storage._cache_path_for_key(key)
+        if path.is_file():
+            return str(path)
+    return None
+
+
+def guarded_replay(companion, cases, pause):
+    from langdetect import DetectorFactory
+    from storage.pdf_storage import PdfStorage
+
+    # Match the language detection seed in the two isolated processes.
+    DetectorFactory.seed = 0
+    service = companion.read_only_verifier()
+    with patch.object(PdfStorage, "resolve_for_processing", cached_pdf):
+        for index, (key, author, quote, language) in enumerate(cases):
+            if index:
+                time.sleep(pause)
+            request = companion.VerifyCitationRequest(quote=quote, attributed_to=author, language=language)
+            result = service.verify(request).model_dump(mode="json")
+            result.setdefault("related_passage", None)
+            print(json.dumps({"id": key, **result}, ensure_ascii=False, sort_keys=True), flush=True)
+
+
+def run(mode, variants=False, extended=False, controls=False, *, unaccented=False, pause=0.25):
+    if unaccented:
+        variants = extended = controls = True
+        limit_resources()
     installed = Path.cwd()
     review = Path(__file__).resolve().parent.parent
     sys.path.insert(0, str(installed))
@@ -156,6 +242,8 @@ def run(mode, variants=False, extended=False, controls=False):
     if extended and mode == "teste" and not (root / "search/text_search.py").is_file():
         raise RuntimeError("The candidate author search is missing")
     modules = {"services.verification_service": root, "search.text_search": root}
+    if unaccented or (root / "schemas/citation.py").is_file():
+        modules["schemas.citation"] = root
     if variants:
         if mode == "teste":
             modules["services.citation_variants"] = review
@@ -182,7 +270,11 @@ def run(mode, variants=False, extended=False, controls=False):
     sys.path.insert(0, str(review / "scripts"))
     import check_citations
 
-    check_citations.QUERIES += additions(variants, extended, controls)
+    cases = check_citations.QUERIES + additions(variants, extended, controls)
+    if unaccented:
+        guarded_replay(check_citations, cases + unaccented_queries(cases), pause)
+        return
+    check_citations.QUERIES = cases
     check_citations.run()
 
 
@@ -206,13 +298,38 @@ def display(row, authors):
     return f"{status:<23}{ref}"
 
 
+def changes(prod, test):
+    """Print only counts and IDs, keeping even unrelated excerpt text out of logs."""
+    def result(row):
+        return fields(row)[1:] + [row["author"]]
+
+    print("CASES", len(prod))
+    for label, extract in (("RESULTS", result), ("EXPLANATIONS", lambda r: r["explanation"]),
+                           ("RELATED", lambda r: r.get("related_passage"))):
+        changed = [a["id"] for a, b in zip(prod, test) if extract(a) != extract(b)]
+        print(label, len(changed), *changed)
+    for mode, rows in (("prod", prod), ("teste", test)):
+        indexed = {r["id"]: r for r in rows}
+        unavailable = [k for k, r in indexed.items() if r["status_code"] == "BUSCA_INDISPONIVEL"]
+        print("UNAVAILABLE", mode, len(unavailable), *unavailable)
+        for label, extract in (("PAIRS", result), ("PAIR_RELATED", lambda r: r.get("related_passage"))):
+            diff = [k for k, r in indexed.items() if k.startswith("U") and extract(r) != extract(indexed[k[1:]])]
+            print(label, mode, len(diff), *diff)
+
+
 def summary(args):
     prod, test = read_results(args.prod), read_results(args.teste)
     ids = [row["id"] for row in prod]
     expected = "R1 R2 S1 S2 N1 N2 C3 C4 C1 C2 E1 E2 EX1 EX2 T1 T2 T3 I1 I2 A1 A2 A3 A4 M1 M2 D1 D2 H1 H2".split()
     expected.extend(q[0] for q in additions(args.variants, args.extended, args.controls))
+    if args.unaccented:
+        base = original_queries() + additions(True, True, True)
+        expected.extend(q[0] for q in unaccented_queries(base))
     if ids != expected or ids != [row["id"] for row in test]:
         raise ValueError(f"Expected {len(expected)} distinct cases in matching order.")
+    if args.changes:
+        changes(prod, test)
+        return
     if args.explanations:
         for mode, rows in (("prod", prod), ("teste", test)):
             data = json.dumps([fields(row) + [row["author"], row["explanation"]] for row in rows])
@@ -232,9 +349,10 @@ def summary(args):
         data = json.dumps([fields(row) for row in prod + test]) + "\n"
         print("SHA256", hashlib.sha256(data.encode("utf-8")).hexdigest())
     heading = "AUTOR" if args.authors else "PDF/PAG"
-    print(f"ID  {'PRODUCAO':<23}{heading:<13}{'TESTE':<23}{heading}")
+    width = 5 if args.unaccented else 4
+    print(f"{'ID':<{width}}{'PRODUCAO':<23}{heading:<13}{'TESTE':<23}{heading}")
     for i in range(start, end):
-        print(f"{ids[i]:<4}{display(prod[i], args.authors):<36}{display(test[i], args.authors)}")
+        print(f"{ids[i]:<{width}}{display(prod[i], args.authors):<36}{display(test[i], args.authors)}")
 
 
 def main():
@@ -243,20 +361,28 @@ def main():
     action.add_argument("mode", nargs="?", choices=("prod", "teste"))
     action.add_argument("--summary", type=int, metavar="PAGE")
     action.add_argument("--explanations", action="store_true", help="List IDs with changed explanations")
+    action.add_argument("--changes", action="store_true", help="Compare results, diagnostics and accent pairs")
     parser.add_argument("--size", type=int, default=16)
     parser.add_argument("--authors", action="store_true")
     parser.add_argument("--variants", action="store_true", help="Append the 11 Augustine controls (72 total)")
     parser.add_argument("--extended", action="store_true", help="Add authors and languages to the 72 (90 total)")
     parser.add_argument("--controls", action="store_true", help="Add context checks to the 90 (108 total)")
+    parser.add_argument("--unaccented", action="store_true", help="Add Portuguese accent controls (193 total)")
+    parser.add_argument("--pause", type=float, help="Delay between --unaccented queries in seconds (default 0.25)")
     parser.add_argument("--prod", type=Path, default=Path("prod"))
     parser.add_argument("--teste", type=Path, default=Path("teste"))
     args = parser.parse_args()
+    if args.pause is not None:
+        if not args.mode or not args.unaccented or not math.isfinite(args.pause) or args.pause < 0:
+            parser.error("--pause requires an --unaccented run and a finite nonnegative delay")
+    args.controls |= args.unaccented
     args.extended |= args.controls
     args.variants |= args.extended
     if args.mode is None:
         summary(args)
     else:
-        run(args.mode, args.variants, args.extended, args.controls)
+        run(args.mode, args.variants, args.extended, args.controls,
+            unaccented=args.unaccented, pause=0.25 if args.pause is None else args.pause)
 
 
 if __name__ == "__main__":

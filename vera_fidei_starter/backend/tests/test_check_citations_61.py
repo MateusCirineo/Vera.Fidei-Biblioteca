@@ -1,8 +1,11 @@
 """Offline CLI checks for the citation replay. No connection to the live catalog."""
 import hashlib
 import json
+from pathlib import Path
 import subprocess
 import sys
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -11,7 +14,6 @@ from scripts import check_citations_61 as replay
 
 def test_production_replay_does_not_require_modules_added_by_the_branch(tmp_path, monkeypatch):
     # The installed verifier may predate the split into integrity and page helpers.
-    from types import SimpleNamespace
     seen = []
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(sys, "path", sys.path.copy())
@@ -107,3 +109,119 @@ def test_explanation_report_rejects_incomplete_or_misaligned_runs(tmp_path, resu
     report = run_cli(tmp_path, "--controls", "--explanations")
     assert report.returncode != 0 and "108 distinct cases" in report.stderr
     assert not report.stdout
+
+
+def test_unaccented_queries_keep_the_originals_and_only_add_new_portuguese_spellings():
+    base = replay.original_queries() + replay.additions(True, True, True)
+    variants = replay.unaccented_queries(base)
+    assert len(base) == 108 and len(variants) == 85
+    assert len({(author, quote) for _, author, quote, _ in base + variants}) == 193
+    rows = {k: (a, q, lang) for k, a, q, lang in variants}
+    assert rows["UH1"] == ("Santo Agostinho", "O amor nao destroi a esperanca", None)
+    assert rows["UH2"][1] == "Destroi a esperanca"
+    assert rows["UEX1"][2] == "Português"
+    assert rows["UG07"][0] == "Santo Inácio de Antioquia"
+    assert not ({"UA2", "UV03", "UG01", "UG06", "UG08"} & rows.keys())
+    assert replay.unaccented_queries((
+        ("G01", "A", "Dīlige", None), ("G06", "A", "σῖτός", None),
+        ("a", "A", "Não", None), ("b", "A", "Nao", None),
+        ("c", "B", "Não", None), ("d", "B", "Não", None),
+    )) == (("Uc", "B", "Nao", None),)
+
+
+def test_changes_report_compares_diagnostics_and_paired_variants_without_disclosing_text(tmp_path, results):
+    base = replay.original_queries() + replay.additions(True, True, True)
+    results.extend(dict(results[0], id=k) for k, *_ in replay.unaccented_queries(base))
+    write_run(tmp_path / "prod", results)
+    rows = {row["id"]: row for row in results}
+    related = dict(kind="context", work="private", pdf_file_id=4072, pdf_page=421, excerpt="private")
+    rows["H1"].update(related_passage=related)
+    rows["UH1"].update(related_passage=related, explanation="changed analysis")
+    rows["UH2"].update(status_code="TEXTO_DIVERGENTE")
+    write_run(tmp_path / "teste", results)
+    summary = run_cli(tmp_path, "--unaccented", "--changes")
+    assert summary.returncode == 0, summary.stderr
+    assert "CASES 193" in summary.stdout
+    assert "RESULTS 1 UH2" in summary.stdout
+    assert "EXPLANATIONS 1 UH1" in summary.stdout
+    assert "RELATED 2 H1 UH1" in summary.stdout
+    assert "PAIRS teste 1 UH2" in summary.stdout
+    assert "private" not in summary.stdout and "changed analysis" not in summary.stdout
+    write_run(tmp_path / "teste", results[:-1])
+    bad = run_cli(tmp_path, "--unaccented", "--changes")
+    assert bad.returncode and "193 distinct cases" in bad.stderr
+
+
+def test_replay_only_uses_cached_remote_pdfs_and_keeps_related_fields(tmp_path, monkeypatch, capsys):
+    class Storage:
+        def _parse_remote_path(self, path):
+            return None, path.split("://")[1]
+
+        def _cache_path_for_key(self, key):
+            return tmp_path / key
+
+        def resolve_for_processing(self, path):
+            pytest.fail("a cache miss must not trigger a download")
+
+    monkeypatch.setitem(sys.modules, "storage.pdf_storage", SimpleNamespace(PdfStorage=Storage))
+    cache = tmp_path / "existing"
+    cache.write_bytes(b"cached")
+    modified = cache.stat().st_mtime_ns
+    storage = Storage()
+    original_resolver = Storage.resolve_for_processing
+    related = dict(kind="partial", excerpt="Ama", pdf_file_id=3990, pdf_page=68, work="Cartas")
+
+    def verify(req):
+        assert storage.resolve_for_processing("missing.pdf") is None
+        assert storage.resolve_for_processing("gdrive://missing") is None
+        assert storage.resolve_for_processing("gdrive://existing") == str(cache)
+        return SimpleNamespace(model_dump=lambda mode: {"related_passage": related} if req.quote == "new" else {})
+
+    companion = SimpleNamespace(read_only_verifier=lambda: SimpleNamespace(verify=verify),
+                                VerifyCitationRequest=SimpleNamespace)
+    sleep = Mock()
+    monkeypatch.setattr(replay.time, "sleep", sleep)
+    replay.guarded_replay(companion, [("a", "Agostinho", "old", None), ("b", "Agostinho", "new", None)], .2)
+    first, second = map(json.loads, capsys.readouterr().out.splitlines())
+    assert first["related_passage"] is None and second["related_passage"] == related
+    assert Storage.resolve_for_processing is original_resolver
+    assert cache.stat().st_mtime_ns == modified
+    sleep.assert_called_once_with(.2)
+
+
+def test_unaccented_mode_requires_candidate_schema_and_replays_distinct_cases(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    monkeypatch.setattr(replay, "limit_resources", Mock())
+    run = Mock()
+    monkeypatch.setattr(replay, "guarded_replay", run)
+    companion = SimpleNamespace(QUERIES=replay.original_queries())
+    monkeypatch.setitem(sys.modules, "check_citations", companion)
+    candidate = Path(replay.__file__).resolve().parent.parent
+
+    def module(name):
+        return SimpleNamespace(__file__=candidate / (name.replace(".", "/") + ".py"), __path__=[])
+
+    monkeypatch.setattr(replay.importlib, "import_module", module)
+    replay.run("teste", unaccented=True, pause=0.25)
+    obj, cases, pause = run.call_args.args
+    assert obj is companion and len(cases) == 193 and pause == 0.25
+    assert len(companion.QUERIES) == 29
+    monkeypatch.setattr(replay.importlib, "import_module", lambda n: (
+        SimpleNamespace(__file__=tmp_path / "schemas/citation.py") if n == "schemas.citation" else module(n)
+    ))
+    with pytest.raises(RuntimeError, match="Unexpected module"):
+        replay.run("teste", unaccented=True)
+    run.assert_called_once()
+
+
+def test_guards_are_set_before_imports_and_keep_existing_database_options(monkeypatch):
+    env = {"PGOPTIONS": "-c application_name=review"}
+    monkeypatch.setattr(replay.os, "environ", env)
+    monkeypatch.setattr(replay.os, "nice", Mock(), raising=False)
+    replay.limit_resources()
+    assert "application_name=review" in env["PGOPTIONS"]
+    assert "default_transaction_read_only=on" in env["PGOPTIONS"]
+    assert "lock_timeout=" in env["PGOPTIONS"] and "statement_timeout=" in env["PGOPTIONS"]
+    assert env["LLM_ENABLED"] == "false" and env["HF_HUB_OFFLINE"] == "1"
+    assert env["VERA_DISABLE_CHROMA_QUERY_FALLBACK"] == env["OMP_NUM_THREADS"] == "1"
