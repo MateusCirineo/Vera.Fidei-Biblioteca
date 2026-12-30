@@ -30,6 +30,7 @@ from storage.pdf_storage import get_pdf_storage
 from services.source_fidelity_service import (
     PUBLIC_SOURCE_FIDELITIES,
     VerifiedPassageCandidate,
+    normalize_literal,
     select_verified_passage,
 )
 from utils.language import (
@@ -300,6 +301,37 @@ def _authoritative_source_text(db, chunk: Chunk, query: str, candidate_text: str
     return verified.text, "verified_transcription"
 
 
+def _greek_reading_notes(query: str, fragment: str) -> list[str]:
+    """Describe only tightly aligned differences in a complete reviewed Greek clause."""
+    if not re.search(r"[\u0370-\u03ff\u1f00-\u1fff]", query):
+        return []
+    left, right = (re.findall(r"\w+", normalize_literal(s)) for s in (query, fragment))
+    if not 8 <= len(right) <= 48 or len(left) not in {len(right), len(right) + 1}:
+        return []
+    if any(not re.fullmatch(r"[\u0370-\u03ff\u1f00-\u1fff]+", w) for w in left + right):
+        return []
+    notes = []
+    if len(left) > len(right):
+        for i, (a, b) in enumerate(zip(left, right)):
+            if a.casefold() != b.casefold():
+                # Never drop a negation, number, or arbitrary inserted word.
+                if not i or a.lower() != "τοῦ":
+                    return []
+                notes.append(f"A consulta acrescenta “{a}” antes de “{b}”.")
+                left.pop(i)
+                break
+    if len(left) != len(right):
+        return []
+    for i, (a, b) in enumerate(zip(left, right)):
+        if a.casefold() == b.casefold():
+            continue
+        if (i != len(right) - 1 or not a.endswith("ομαι") or not b.endswith("ωμαι")
+                or a[:-4].casefold() != b[:-4].casefold() or len(a) < 7):
+            return []
+        notes.append(f"A consulta traz “{a}” e a edição traz “{b}”.")
+    return notes
+
+
 def _reviewed_comparison(
     query: str, passages: list[VerifiedPassageCandidate],
 ) -> tuple[str, Comparison] | None:
@@ -322,6 +354,11 @@ def _reviewed_comparison(
         span = exact_span(query, passage.text, accept=literal_occurrence)
         if span:
             return passage.text, Comparison(exact_span=span, evidence_span=span)
+        if _greek_reading_notes(query, passage.text):
+            difference = passage.text, Comparison(
+                conflict="greek_reading", evidence_span=(0, len(passage.text)),
+            )
+            continue
         match = compare(query, passage.text)
         if match.conflict and match.evidence_span:
             excerpt = passage.text[slice(*match.evidence_span)]
@@ -333,9 +370,11 @@ def _reviewed_comparison(
 # Key by book, file and physical page. Digest of the default 72 dpi RGB render.
 # None records a pending review and must never enable the OCR transcription.
 _VISUAL_FRAGMENTS: dict[tuple[int, int, int], tuple[str, str, str | None]] = {
-    # PG V, Ad Romanos IV. Another scan of col. 689 is not proof for this file.
+    # PG V, Ad Romanos IV, col. 689 A, after (54). Visually checked in PG005.pdf
+    # at 600 dpi. Only the first clause, up to the comma before ἵνα, was reviewed.
     (1741, 3249, 351): (
-        "PG005.pdf", "cab14cfde06c35cce8854c85011ec03f190e22e59a3b9357a55886b5cd06e3ea", None,
+        "PG005.pdf", "cab14cfde06c35cce8854c85011ec03f190e22e59a3b9357a55886b5cd06e3ea",
+        "Σῖτός εἰμι Θεοῦ, καὶ δι’ ὀδόντων θηρίων ἀλήθωμαι",
     ),
 }
 
@@ -584,6 +623,8 @@ def _comparable_difference(query: str, excerpt: str, conflict: str) -> bool:
         return False
     if conflict == "word_boundary":
         return requested in original
+    if conflict == "greek_reading":
+        return bool(_greek_reading_notes(query, excerpt))
     if conflict in {"wording", "contrast"}:
         # These differences require a contiguous parallel in compare().
         return True
@@ -731,6 +772,8 @@ _DIFFERENCES = {
 
 def _difference_detail(query: str, excerpt: str, conflict: str) -> str:
     """Name a local edit only when its direction is unambiguous."""
+    if conflict == "greek_reading":
+        return " ".join(_greek_reading_notes(query, excerpt))
     description = _DIFFERENCES[conflict]
     if conflict not in {"negation", "number", "wording"}:
         return description

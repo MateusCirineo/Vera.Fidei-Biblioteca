@@ -18,6 +18,8 @@ from services.citation_pages import LocatedPassage
 
 
 AUTHOR = "São Cipriano de Cartago"
+G06 = next(text for key, _, text, _ in LANGUAGE_QUERIES if key == "G06")
+GREEK_PRINTED = "Σῖτός εἰμι Θεοῦ, καὶ δι’ ὀδόντων θηρίων ἀλήθωμαι"
 G01, G02 = (quote for key, _, quote, _ in LANGUAGE_QUERIES if key in {"G01", "G02"})
 REVIEWED = KNOWN_SOURCE_PASSAGES[1777, 256][2]
 RAW = "OCR ante. " + G01.replace("non", "nom", 1) + " OCR post."
@@ -91,6 +93,30 @@ def test_comparison_does_not_require_the_raw_ocr_to_preserve_the_words(catalog):
     assert verify(G02).status_code == "TEXTO_DIVERGENTE"
     assert verify(G01).status_code == "CONFIRMADA_EXATA"
     verify.reviewed_page.assert_not_called()
+
+
+def test_pg005_visual_reading_and_two_differences_are_independent_of_ocr(catalog):
+    db, verify = catalog
+    name, digest, fragment = vf._VISUAL_FRAGMENTS[1741, 3249, 351]
+    assert name == "PG005.pdf" and len(digest) == 64
+    assert fragment == GREEK_PRINTED
+    db.get(Chunk, 1).text = G06
+    verify.reviewed_page.return_value = fragment
+    result = verify(G06, language="grc")
+    assert result.status_code == "TEXTO_DIVERGENTE"
+    assert result.matched_excerpt == GREEK_PRINTED and not result.matched_translation
+    assert all(word in result.explanation for word in ("τοῦ", "ἀλήθομαι", "ἀλήθωμαι"))
+    assert verify(GREEK_PRINTED, language="grc").status_code == "CONFIRMADA_EXATA"
+    for query in (G06.replace(" τοῦ", ""), G06.replace("ἀλήθομαι", "ἀλήθωμαι")):
+        assert verify(query, language="grc").status_code == "TEXTO_DIVERGENTE"
+
+
+@pytest.mark.parametrize("phrase", [
+    G06 + " καὶ ἄλλο", G06.replace("θηρίων", "ἀνθρώπων"), G06.replace("τοῦ", "οὐ"),
+    G06.replace("καὶ", "καὶ οὐ"), "σῖτός εἰμι τοῦ θεοῦ",
+])
+def test_reviewed_greek_does_not_support_new_clauses_or_unrelated_words(phrase):
+    assert vf._reviewed_comparison(phrase, [vf.VerifiedPassageCandidate(GREEK_PRINTED)]) is None
 
 
 def test_hash_checked_fallback_must_also_support_the_comparison(catalog):
