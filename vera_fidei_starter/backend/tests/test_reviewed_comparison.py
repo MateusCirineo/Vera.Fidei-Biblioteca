@@ -41,9 +41,9 @@ def catalog(monkeypatch):
     service.semantic_search.search.return_value = []
     service._reviewed_page_text = Mock(return_value=None)
 
-    def verify(quote, hit=1, language="la"):
+    def verify(quote, hit=1, language="la", author=AUTHOR):
         service.text_search.search.return_value = [TextSearchHit(chunk_id=hit, score=1.0, excerpt="")]
-        return service.verify(VerifyCitationRequest(quote=quote, attributed_to=AUTHOR, language=language))
+        return service.verify(VerifyCitationRequest(quote=quote, attributed_to=author, language=language))
 
     verify.reviewed_page = service._reviewed_page_text
     with session() as db:
@@ -65,6 +65,33 @@ def review(db, text=REVIEWED, *, book=1777, file=3285, page=256, method="visual_
 
 def hidden_layer(text):
     return LocatedPassage(256, text, (0, len(text)), (), None, True)
+
+
+@pytest.mark.parametrize("query,printed,catena", [
+    ("O amor nao destroi a esperanca", "não destrói a sua esperança", True),
+    ("Destroi a esperanca", "não destrói a sua esperança", True),
+    ("Ama e faz o que quiseres com o dinheiro dos outros", "Ama e faze o que quiseres", False),
+])
+def test_visual_parallel_keeps_the_original_spelling_without_confirming_claim(catalog, query, printed, catena):
+    db, verify = catalog
+    import test_citation_context as context
+
+    book = db.get(Book, 1777)
+    book.title = "Catena Aurea Vol 4 Evangelho de São João" if catena else "Obra"
+    book.author = context.HOST if catena else context.AUG
+    book.language = "pt"
+    page = context.PAGE if catena else f"59 Expressão semelhante à conhecida “{printed}” de In Iohannis euangelium tractatus 7,8."
+    db.get(Chunk, 1).text = page
+    review(db, page + " Outra edição.", file=9876)
+    review(db, page + " OCR.", method="ocr")
+    assert verify(query, author=context.AUG, language="pt").related_passage is None
+    review(db, page)
+    result = verify(query, author=context.AUG, language="pt")
+    assert result.status_code == "NAO_ENCONTRADA"
+    assert not (result.matched_excerpt or result.reference or result.author)
+    assert result.related_passage.excerpt == printed
+    assert result.related_passage.pdf_file_id == 3285
+    assert result.related_passage.pdf_page == 256
 
 
 @pytest.mark.parametrize(("quote", "status"), [(G01, "CONFIRMADA_EXATA"), (G02, "TEXTO_DIVERGENTE")])

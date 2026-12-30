@@ -672,6 +672,18 @@ def _maxim_span(query: str, attributed_to: str, text: str) -> tuple[int, int] | 
     return None
 
 
+def _reviewed_parallel(query, author, passages):
+    """Only for a secondary hint. Never turn a folded match into a literal reading."""
+    for passage in passages:
+        if passage.method != "visual_pdf":
+            continue
+        text = passage.text
+        span = exact_span(query, text, accept=supported_context) or _maxim_span(query, author, text)
+        if span:
+            return text, Comparison(evidence_span=span)
+    return None
+
+
 def _comparable_difference(query: str, excerpt: str, conflict: str) -> bool:
     """A disagreement requires an identifiable parallel, even on a real PDF page."""
     requested = _normalize_for_search(query, keep_numbers=True)
@@ -1093,7 +1105,8 @@ class VerificationService:
             _log.warning("Cannot validate reviewed fragment in PDF %s", file.id)
         return None
 
-    def _candidate(self, db, payload, language, chunk, text_score, semantic_score, *, scan=False):
+    def _candidate(self, db, payload, language, chunk, text_score, semantic_score, *,
+                   scan=False, parallel_only=False):
         book = db.get(Book, chunk.book_id)
         if not book:
             return None
@@ -1102,15 +1115,20 @@ class VerificationService:
         if source_file and source_file.book_id != book.id:
             return None
         owners = []
+        known = None
         reviewed = _requires_transcription(chunk)
         if reviewed:
             if not source_file or not chunk.pdf_page or chunk.pdf_page < 1:
                 return None
-            checked = _reviewed_comparison(query, _page_transcriptions(db, chunk))
+            passages = _page_transcriptions(db, chunk)
+            checked = _reviewed_comparison(query, passages)
             if not checked:
                 fallback = self._reviewed_page_text(chunk, query)
                 if fallback:
                     checked = _reviewed_comparison(query, [VerifiedPassageCandidate(fallback)])
+            if not checked and parallel_only and language == "pt":
+                checked = _reviewed_parallel(query, payload.attributed_to, passages)
+                known = "parallel"
             if not checked:
                 return None
             text, match = checked
@@ -1118,7 +1136,6 @@ class VerificationService:
             text = _chunk_window_text(db, chunk, before=4, after=5, owners=owners)
             match = compare(query, text)
         span = match.exact_span
-        known = None
         if not span and not reviewed:
             if span := numeric_span(query, text):
                 known = "number"
@@ -1287,7 +1304,7 @@ class VerificationService:
         if not hits:
             return None
         parallel = self._evaluate(payload.model_copy(update={"quote": wording}), "pt",
-                                  {h.chunk_id: h.score for h in hits}, {})
+                                  {h.chunk_id: h.score for h in hits}, {}, parallel_only=True)
         ref = parallel.reference
         if (parallel.status_code != "CITADA_POR_OUTRO_AUTOR" or not ref or not ref.pdf_page
                 or not parallel.matched_excerpt
@@ -1353,7 +1370,7 @@ class VerificationService:
         if not hits:
             return result
         parallel = self._evaluate(payload.model_copy(update={"quote": phrase}), language,
-                                  {h.chunk_id: h.score for h in hits}, {})
+                                  {h.chunk_id: h.score for h in hits}, {}, parallel_only=not modal)
         excerpt, ref = parallel.matched_excerpt, parallel.reference
         if not excerpt or not ref or parallel.status_code == "TEXTO_DIVERGENTE":
             return result
@@ -1540,7 +1557,7 @@ class VerificationService:
                 explanation="A busca do acervo está indisponível. Tente novamente em alguns instantes.",
             )
 
-    def _evaluate(self, payload, language, textual, semantic, *, seen=None) -> VerifyCitationResponse:
+    def _evaluate(self, payload, language, textual, semantic, *, seen=None, parallel_only=False) -> VerifyCitationResponse:
         with SessionLocal() as db:
             candidates = []
             chunks = self._candidate_chunks(db, payload.attributed_to, language, textual, semantic)
@@ -1554,6 +1571,7 @@ class VerificationService:
                     seen.add(chunk_id)
                 hit = self._candidate(
                     db, payload, language, chunk, textual.get(chunk_id, 0.0), semantic.get(chunk_id, 0.0),
+                    parallel_only=parallel_only,
                 )
                 if hit and hit.rank()[0]:
                     candidates.append(hit)
@@ -1565,6 +1583,7 @@ class VerificationService:
                 cid = best.chunk.id
                 expanded = self._candidate(
                     db, payload, language, best.chunk, textual.get(cid, 0.0), semantic.get(cid, 0.0), scan=True,
+                    parallel_only=parallel_only,
                 )
                 if expanded:
                     candidates[candidates.index(best)] = expanded
