@@ -28,6 +28,20 @@ def test_extended_protocol_preserves_all_72_and_adds_distinct_controls():
     assert len({(author, quote) for _, author, quote, _ in extended}) == 90
 
 
+def test_portuguese_phrase_can_find_folded_words_without_replacing_the_printed_text():
+    client = object.__new__(TextSearchClient)
+    client.es = Mock()
+    client.es.search.return_value = {"hits": {"hits": []}}
+    client.search("não destroi a sua esperanca", query_language="pt", phrase_only=True)
+    must = client.es.search.call_args.kwargs["body"]["query"]["bool"]["must"][0]
+    alternatives = must["dis_max"]["queries"]
+    assert alternatives[0]["multi_match"]["query"] == "não destroi a sua esperanca"
+    folded = alternatives[1]["match_phrase"]["literal_search_text"]
+    assert folded["query"] == "nao destroi a sua esperanca" and folded["slop"] == 0
+    client.search("genitum non factum", query_language="la", phrase_only=True)
+    assert "multi_match" in client.es.search.call_args.kwargs["body"]["query"]["bool"]["must"][0]
+
+
 def test_restricted_search_checks_index_coverage_and_ranks_the_phrase():
     client = object.__new__(TextSearchClient)
     client.es = Mock()

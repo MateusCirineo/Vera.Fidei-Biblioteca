@@ -23,14 +23,15 @@ def verify():
     harness = examples.VerificationRegressions()
     harness.setUp()
 
-    def check(quote, author=AUG, text=PAGE, section="", catena=True):
+    def check(quote, author=AUG, text=PAGE, section="", catena=True, language="pt"):
         hits = harness.source(HOST if catena else author, text, page=421)
         with harness.session.begin() as db:
             chunk = db.get(vf.Chunk, hits[0].chunk_id)
             chunk.chapter_or_section = section
             if catena:
                 db.get(vf.Book, chunk.book_id).title = "Catena Aurea Vol 4 Evangelho de São João"
-        return harness.verify(author, quote, hits)
+        harness.service.text_search.search.return_value = hits
+        return harness.service.verify(vf.VerifyCitationRequest(quote=quote, attributed_to=author, language=language))
 
     try:
         yield check
@@ -102,6 +103,20 @@ def test_context_hint_requires_a_credited_passage_and_the_complete_negation(veri
         result = verify("Destrói a esperança", text=text)
         assert "421" not in result.explanation and result.status_code == "NAO_ENCONTRADA"
         assert result.related_passage is None
+
+
+@pytest.mark.parametrize("query", [
+    "O amor nao destroi a esperanca", "Destroi a esperanca", "O amor não destroi a esperança",
+])
+def test_accentless_commentary_shows_the_actual_printed_words(verify, query):
+    for language in (None, "pt"):
+        result = verify(query, language=language)
+        assert result.status_code == "NAO_ENCONTRADA"
+        assert not result.reference and not result.author
+        assert result.related_passage.excerpt == "não destrói a sua esperança"
+        assert result.related_passage.pdf_page == 421
+    assert verify(query, language="es").related_passage is None
+    assert verify(query, text=PAGE.replace("não destrói", "destrói")).related_passage is None
 
 
 def test_short_clause_is_not_a_free_standing_assertion(verify):

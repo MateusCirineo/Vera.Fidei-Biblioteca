@@ -392,10 +392,20 @@ class TextSearchClient:
         match = {"query": query, "fields": fields}
         if phrase_only:
             match.update(type="phrase", slop=1)
+        required = {"multi_match": match}
+        if phrase_only and "pt" in query_langs:
+            # The folded index only nominates pages. Compare against the original
+            # spelling and context before exposing evidence to the reader.
+            required = {"dis_max": {"queries": [
+                required,
+                {"match_phrase": {"literal_search_text": {
+                    "query": _strip_accents(query), "slop": 0, "boost": 0.5,
+                }}},
+            ]}}
         body = {
             "query": {
                 "bool": {
-                    "must": [{"multi_match": match}],
+                    "must": [required],
                     "should": ([{"match": {"author": attributed_to}}] if attributed_to else []),
                 }
             },

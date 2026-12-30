@@ -1269,25 +1269,30 @@ class VerificationService:
     def _commentary_hint(self, payload, language, result):
         """An omitted possessive can locate context, never supply a missing subject."""
         clause = re.fullmatch(
-            r"(?:(?:o|a) \w+ não )?(\w{4,}) (a|o) (\w{4,})[.!]?",
+            r"(?:(?:o|a) \w+ n[aã]o )?(\w{4,}) (a|o) (\w{4,})[.!]?",
             " ".join(payload.quote.casefold().split()),
         )
-        if not clause or language not in {"pt", "unknown"}:
+        # Short Portuguese fragments without accents can be detected as Catalan.
+        # Only the optional Portuguese hint may override an uncertain detection.
+        possible_pt = language == "ca" and not payload.language and payload.quote.isascii()
+        if not clause or (language not in {"pt", "unknown"} and not possible_pt):
             return None
         possessive = "sua" if clause[2] == "a" else "seu"
         wording = f"não {clause[1]} {clause[2]} {possessive} {clause[3]}"
         try:
             hits = self.text_search.search(wording, attributed_to=payload.attributed_to, limit=6,
-                                           query_language=language, raise_on_error=True, phrase_only=True)
+                                           query_language="pt", raise_on_error=True, phrase_only=True)
         except AcervoSearchUnavailable:
             return None
         if not hits:
             return None
-        parallel = self._evaluate(payload.model_copy(update={"quote": wording}), language,
+        parallel = self._evaluate(payload.model_copy(update={"quote": wording}), "pt",
                                   {h.chunk_id: h.score for h in hits}, {})
         ref = parallel.reference
         if (parallel.status_code != "CITADA_POR_OUTRO_AUTOR" or not ref or not ref.pdf_page
-                or not parallel.matched_excerpt or parallel.matched_excerpt.casefold() != wording
+                or not parallel.matched_excerpt
+                or _normalize_for_search(parallel.matched_excerpt, keep_numbers=True)
+                != _normalize_for_search(wording, keep_numbers=True)
                 or not parallel.context_before or not payload.attributed_to):
             return None
         return self._with_related_passage(
