@@ -53,13 +53,21 @@ def test_credits_are_bounded_by_the_commentary_heading(verify, quote, speaker, o
         assert (LOVE if quote == HOPE else HOPE) not in surroundings
 
 
-@pytest.mark.parametrize("boundary", ["GLOSA:", "SÃO BEDA:", "João 13: 36–38"])
+@pytest.mark.parametrize("boundary", [
+    "GLOSA:", "SÃO BEDA:", "João 13: 36–38", "São Jerônimo:", "João 13, 36:",
+])
 def test_unknown_or_biblical_headings_end_the_previous_credit(verify, boundary):
     text = "SANTO AGOSTINHO: Uma passagem anterior. " + boundary + " " + HOPE
     result = verify(HOPE, text=text)
     assert result.status_code == "CITADA_EM_TEXTO_SECUNDARIO"
     assert not result.author and "Agostinho" not in result.explanation
     assert "passagem anterior" not in (result.context_before or "")
+
+
+def test_mixed_case_commentator_carries_its_own_credit(verify):
+    result = verify(HOPE, text=PAGE.replace("SANTO AGOSTINHO:", "Santo Agostinho:"))
+    assert result.status_code == "CITADA_POR_OUTRO_AUTOR"
+    assert "Agostinho" in result.explanation and LOVE not in result.context_before
 
 
 def test_no_unqualified_credit_for_embedded_speech_or_an_editors_note(verify):

@@ -159,8 +159,9 @@ _CREDIT = re.compile(
 
 
 _CATENA_HEADING = re.compile(
-    r"(?<!\w)(?:(?P<name>[A-ZÀ-ÖØ-Þ]{2,}(?:\s+[A-ZÀ-ÖØ-Þ]{2,}){0,5})\s*:"
-    r"|(?:Mateus|Marcos|Lucas|João)\s+\d{1,3}\s*:\s*\d+(?:\s*[–-]\s*\d+)?)"
+    r"(?<!\w)(?:(?P<name>[A-ZÀ-ÖØ-Þ]{2,}(?:\s+[A-ZÀ-ÖØ-Þ]{2,}){0,5}"
+    rf"|(?:São|Santo|Santa)\s+{_NAME})\s*:"
+    r"|(?i:Mateus|Marcos|Lucas|João)\s+\d{1,3}\s*[:,]\s*\d+(?:\s*[–-]\s*\d+)?)"
 )
 
 
