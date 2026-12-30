@@ -308,7 +308,10 @@ def _provenance(book, chunk, text: str, start: int, toc: tuple[str, ...] = (), *
         editorial = True
     # A quoted sentence in an editor's account of another author's position
     # is secondary evidence even when the edition bears that author's name.
-    quoted = text[:start].rstrip().endswith(('"', '“', '«'))
+    # A literal span starts after the quote, but a divergent sentence can
+    # include the opening delimiter. Both have the same editorial context.
+    opening = ('"', '“', '«')
+    quoted = text[:start].rstrip().endswith(opening) or text.startswith(opening, start)
     if quoted and not credit and re.search(r"\b(?:para|segundo|conforme) (?:santo|santa|sao|sto|sta|papa) \w+\b", lead):
         editorial = True
     if not book.is_primary_source or editorial:

@@ -108,6 +108,25 @@ def test_negative_synonyms_and_unrelated_repetitions_do_not_establish_a_reversal
     assert not vf.compare(query, "O mestre não ama o erro e por isso ama a verdade.").conflict
 
 
+@pytest.mark.parametrize("opening,closing", [('"', '"'), ("“", "”"), ("«", "»")])
+def test_quoted_editorial_comment_keeps_secondary_status_on_a_conflict(case, opening, closing):
+    lead = "Mas para Sto. Tomás, isso não tira ao sinal sua realidade própria: "
+    hits = case.source(examples.THOMAS, lead + opening + examples.GRACE + closing + ".", page=37)
+    for quote, expected in [(examples.GRACE, "CITADA_EM_TEXTO_SECUNDARIO"),
+                            ("A graça destrói a natureza", "TEXTO_DIVERGENTE")]:
+        result = case.verify(examples.THOMAS, quote, hits)
+        assert result.status_code == expected
+        assert result.reference.is_primary_source is False and not result.author
+        assert result.reference.pdf_page == 37
+
+
+def test_quotation_marks_alone_do_not_make_a_source_editorial(case):
+    hits = case.source(examples.THOMAS, '“' + examples.GRACE + '”.')
+    result = case.verify(examples.THOMAS, "A graça destrói a natureza", hits)
+    assert result.status_code == "TEXTO_DIVERGENTE"
+    assert result.reference.is_primary_source and result.author
+
+
 def test_normalized_match_preserves_the_edition_and_discloses_the_difference(case):
     plain = "A concordia entre os irmaos e uma virtude"
     result = case.verify(WRITER, plain, case.source(WRITER, CLAIM + "."))
