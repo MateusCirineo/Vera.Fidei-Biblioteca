@@ -1249,11 +1249,12 @@ class VerificationService:
         elif known:
             accept = {"inversion": assertion_context, "number": numeric_context}.get(known, supported_context)
         located = None
-        # Legacy reading order can place a superscript in the preceding line.
-        # Recheck the PDF instead of silently removing an apparent quantity.
-        recheck_number = conflict == "number" and chunk.extraction_method == "legacy_audited"
-        if not reviewed and (chunk.source_fidelity != "verified" or recheck_number):
-            located = _locate(source_file, excerpt if known else query, excerpt, page, allow_scan=scan, accept=accept)
+        # Legacy audits did not guarantee page boundaries or superscript order.
+        # Check nearby PDF pages without fetching files or replacing a visual transcription.
+        legacy = chunk.source_fidelity == "verified" and getattr(chunk, "extraction_method", None) == "legacy_audited"
+        if not reviewed and (chunk.source_fidelity != "verified" or legacy):
+            located = _locate(source_file, excerpt if known else query, excerpt, page,
+                              allow_scan=scan and not legacy, accept=accept)
             if located and _includes_scan(db, chunk, located.page):
                 located = None
         if located:

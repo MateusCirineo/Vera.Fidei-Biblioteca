@@ -165,12 +165,12 @@ def test_an_authors_numbered_opening_is_distinct_from_an_editorial_introduction(
 
 @pytest.mark.parametrize("omitted", [False, True])
 def test_misplaced_section_number_in_an_old_index_requires_the_pdf(case, tmp_path, omitted):
-    from pathlib import Path
     from test_citation_pages import make_pdf
 
     # Text extracted by reading order put the following section number one line too early.
     sentence = "O Pai não tem nome imposto, pois todo aquele que tem nome supõe outro."
-    pdf = Path(make_pdf(tmp_path / "number.pdf", [sentence + " 2Pai e Senhor."]))
+    pdf = tmp_path / "number.pdf"
+    make_pdf(pdf, [sentence + " 2Pai e Senhor."])
     indexed = sentence.replace("que tem", "que 2 tem")
     hits = case.source(WRITER, indexed, pdf=pdf)
     with case.session.begin() as db:
@@ -196,6 +196,29 @@ def test_an_actual_quantity_in_a_legacy_index_is_never_deleted(case):
     result = case.verify(WRITER, quote.replace("muitas", "13"), hits)
     assert result.status_code == "TEXTO_DIVERGENTE"
     assert "12" in result.matched_excerpt and "quantidade" in result.explanation.lower()
+
+
+@pytest.mark.parametrize("quote,expected", [
+    ("O mestre ensinou que não existe sabedoria sem amor", "CONFIRMADA_EXATA"),
+    ("O mestre ensinou que existe sabedoria sem amor", "TEXTO_DIVERGENTE"),
+])
+def test_legacy_page_hint_does_not_override_the_actual_pdf_location(case, tmp_path, quote, expected):
+    from test_citation_pages import make_pdf
+
+    words = "O mestre ensinou que não existe sabedoria sem amor."
+    path = tmp_path / "legacy.pdf"
+    make_pdf(path, [
+        "Primeira parte\nO mestre prosseguiu.", words + "\nPróximo título\nOutro assunto.",
+    ], [[1, "Primeira parte", 1], [1, "Próximo título", 2]])
+    hits = case.source(WRITER, words, pdf=path)
+    with case.session.begin() as db:
+        row = db.get(vf.Chunk, hits[0].chunk_id)
+        row.source_fidelity = "verified"
+        row.extraction_method = "legacy_audited"
+    result = case.verify(WRITER, quote, hits)
+    assert result.status_code == expected
+    assert result.reference.pdf_page == 2 and result.reference.text_basis == "pdf_text"
+    assert result.reference.chapter_or_section == "Primeira parte"
 
 
 def test_normalized_match_preserves_the_edition_and_discloses_the_difference(case):
